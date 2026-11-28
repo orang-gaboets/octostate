@@ -205,12 +205,26 @@ cd /tmp/octostate-pr373
 After the replay, return to the original checkout and remove the worktree with
 `git worktree remove /tmp/octostate-pr373`.
 
+The replay clears inherited `GREMLINS_*` variables and uses an explicit
+temporary configuration so user or repository settings cannot change the
+selected operators or execution parameters.
+
 ```bash
 (
   set -euo pipefail
   unset OCTOSTATE_GITHUB_TOKEN GH_TOKEN GITHUB_TOKEN
   tool_dir="$(mktemp -d)"
   trap 'rm -rf "$tool_dir"' EXIT
+  for name in ${!GREMLINS_@}; do
+    unset "$name"
+  done
+  gremlins_config="$tool_dir/gremlins.yaml"
+  cat > "$gremlins_config" <<'EOF'
+unleash:
+  workers: 2
+  test-cpu: 0
+  timeout-coefficient: 30
+EOF
   GOBIN="$tool_dir" go install github.com/go-gremlins/gremlins/cmd/gremlins@v0.6.0
   gremlins_bin="$tool_dir/gremlins"
   base=origin/main
@@ -246,10 +260,10 @@ After the replay, return to the original checkout and remove the worktree with
     name="${package##*/}"
     (
       cd "$package"
-      "$gremlins_bin" unleash --dry-run --diff "$base" --workers 2 \
-        --timeout-coefficient 30 "$PWD"
-      "$gremlins_bin" unleash --diff "$base" --workers 2 \
-        --timeout-coefficient 30 --output "$results/$name.json" "$PWD"
+      "$gremlins_bin" unleash --config "$gremlins_config" --dry-run \
+        --diff "$base" "$PWD"
+      "$gremlins_bin" unleash --config "$gremlins_config" --diff "$base" \
+        --output "$results/$name.json" "$PWD"
     )
   done
   printf 'Gremlins results: %s\n' "$results"
