@@ -239,7 +239,8 @@ can return a non-nil partial result, but it is still a failure. The original
 cause remains available through `Unwrap` for `errors.Is` and `errors.As`; it may
 contain sensitive API details, so do not log it without redaction.
 
-`ExecutionError.Error()` is generic and does not include raw API response text.
+`ExecutionError.Error()` gives a safe action or batch summary and does not
+include raw API response text.
 `ExecutionError.Report()` returns a copy of an `ExecutionReport` with a
 zero-based failed action index and one `ActionOutcome` for each action in the
 plan used for the current execution. `ExecuteReviewed` builds that plan from
@@ -259,12 +260,19 @@ group of team creates is blocked by unresolved parent dependencies.
 Unsupported caller-supplied resource types and operations appear as `unknown`
 in redacted failure reports and partial results; this is a reporting
 placeholder, not a supported planner action category.
+Each outcome includes a safely formatted `ResourceID` when its resource type
+and operation are recognized. Email invitation IDs are redacted as
+`email:<redacted>`, control characters are escaped, and IDs are omitted for
+unknown categories. Usernames and numeric invitation user IDs remain visible
+for correlation with the current plan. `FailureCause` contains one of
+`unauthorized`, `forbidden`, `not_found`, `validation_failed`, `rate_limited`,
+`canceled`, `deadline_exceeded`, `network`, or `other`; this safe classification
+does not change the conservative mutation outcome statuses.
 `ConfirmedSteps` lists mutation calls that returned successfully;
 `UncertainStep` identifies a mutation call that returned an error. The report
-omits resource IDs, action messages, field values, and error text. The partial
-`Result` also clears resource IDs, messages, changes, and unresolved member
-identities from its action data. Successful results and their JSON remain
-unchanged.
+omits action messages, field values, and error text. The partial `Result` also
+clears resource IDs, messages, changes, and unresolved member identities from
+its action data. Successful results and their JSON remain unchanged.
 
 After an execution error, collect fresh live state and build a new plan before
 reconciling again. Do not replay the old plan: an entered mutation call that
