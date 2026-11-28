@@ -13,6 +13,9 @@ import (
 
 	gh "github.com/google/go-github/v88/github"
 	githubpkg "github.com/orang-gaboets/octostate/pkg/github"
+	"github.com/orang-gaboets/octostate/pkg/github/organizations"
+	"github.com/orang-gaboets/octostate/pkg/github/repos"
+	"github.com/orang-gaboets/octostate/pkg/github/teams"
 	"github.com/orang-gaboets/octostate/pkg/gitops/config"
 	gitopsplan "github.com/orang-gaboets/octostate/pkg/gitops/plan"
 	"github.com/orang-gaboets/octostate/pkg/gitops/state"
@@ -440,6 +443,72 @@ func TestTrackedServicesRecordEveryCurrentMutationMethod(t *testing.T) {
 	}
 	if got := tracker.outcomes[0].ConfirmedSteps; !reflect.DeepEqual(got, want) {
 		t.Fatalf("confirmed mutation steps = %#v, want %#v", got, want)
+	}
+}
+
+func TestApplyServiceMutationMethodsAreExplicitlyClassified(t *testing.T) {
+	tests := []struct {
+		name        string
+		serviceType reflect.Type
+		tracked     []string
+		unsupported []string
+		readOnly    []string
+	}{
+		{
+			name:        "repositories",
+			serviceType: reflect.TypeOf((*repos.Service)(nil)).Elem(),
+			tracked:     []string{"CreateFromTemplate", "Create", "Edit", "ReplaceAllTopics"},
+			unsupported: []string{"Delete"},
+			readOnly:    []string{"Get", "ListByOrg", "ListAllTopics"},
+		},
+		{
+			name:        "organizations",
+			serviceType: reflect.TypeOf((*organizations.Service)(nil)).Elem(),
+			tracked:     []string{"CreateOrgInvitation", "EditOrgMembership"},
+			readOnly:    []string{"Get", "ListMembers", "ListPendingOrgInvitations", "ListOrgInvitationTeams"},
+		},
+		{
+			name:        "teams",
+			serviceType: reflect.TypeOf((*teams.Service)(nil)).Elem(),
+			tracked:     []string{"CreateTeam", "EditTeamBySlug", "AddTeamMembershipBySlug", "AddTeamRepoBySlug"},
+			unsupported: []string{"DeleteTeamBySlug", "RemoveTeamMembershipBySlug", "RemoveTeamRepoBySlug"},
+			readOnly:    []string{"GetTeamBySlug", "ListTeamReposBySlug", "ListTeamMembersBySlug", "ListTeams"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			classified := make(map[string]string, len(test.tracked)+len(test.unsupported)+len(test.readOnly))
+			categories := []struct {
+				name    string
+				methods []string
+			}{
+				{name: "tracked", methods: test.tracked},
+				{name: "intentionally unsupported", methods: test.unsupported},
+				{name: "read-only", methods: test.readOnly},
+			}
+			for _, category := range categories {
+				for _, method := range category.methods {
+					if previous, exists := classified[method]; exists {
+						t.Errorf("method %s is classified as both %s and %s", method, previous, category.name)
+						continue
+					}
+					classified[method] = category.name
+				}
+			}
+
+			for methodIndex := 0; methodIndex < test.serviceType.NumMethod(); methodIndex++ {
+				methodName := test.serviceType.Method(methodIndex).Name
+				if _, ok := classified[methodName]; !ok {
+					t.Errorf("service method %s is unclassified; decide whether apply tracks, rejects, or only reads it", methodName)
+				}
+			}
+			for methodName := range classified {
+				if _, ok := test.serviceType.MethodByName(methodName); !ok {
+					t.Errorf("classified method %s is not in the service interface", methodName)
+				}
+			}
+		})
 	}
 }
 
