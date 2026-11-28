@@ -49,10 +49,11 @@ const (
 )
 
 // ActionOutcome reports a safe summary of one action in the current execution
-// plan.
-// It deliberately excludes resource identifiers, messages, and field values.
+// plan. ResourceID is formatted for safe diagnostics and redacts email invite
+// identifiers. Messages and field values are deliberately excluded.
 type ActionOutcome struct {
 	PlanIndex      int                           `json:"plan_index"`
+	ResourceID     string                        `json:"resource_id"`
 	ResourceType   gitopsplan.ActionResourceType `json:"resource_type"`
 	Operation      gitopsplan.ActionOperation    `json:"operation"`
 	Status         ActionOutcomeStatus           `json:"status"`
@@ -61,12 +62,14 @@ type ActionOutcome struct {
 }
 
 // ExecutionReport gives callers safe recovery information after execution
-// fails. FailedActionIndex and ActionOutcome.PlanIndex are zero-based indexes
-// into the current execution plan. FailedActionIndex is -1 when a failure is
-// not attributable to one action; FailurePhase identifies that batch phase.
+// fails. FailureCause is a safe classification of the cause. FailedActionIndex
+// and ActionOutcome.PlanIndex are zero-based indexes into the current
+// execution plan. FailedActionIndex is -1 when a failure is not attributable to
+// one action; FailurePhase identifies that batch phase.
 type ExecutionReport struct {
 	FailedActionIndex int                   `json:"failed_action_index"`
 	FailurePhase      ExecutionFailurePhase `json:"failure_phase,omitempty"`
+	FailureCause      ExecutionFailureCause `json:"failure_cause"`
 	ActionOutcomes    []ActionOutcome       `json:"action_outcomes"`
 }
 
@@ -77,9 +80,12 @@ type ExecutionError struct {
 	report ExecutionReport
 }
 
-// Error returns a stable message that does not reveal remote error details.
+// Error returns a safe action or batch diagnostic without remote error details.
 func (e *ExecutionError) Error() string {
-	return "apply execution failed; inspect the execution report for recovery guidance"
+	if e == nil {
+		return "apply execution failed"
+	}
+	return formatExecutionError(e.report)
 }
 
 // Unwrap returns the original failure for errors.Is and errors.As checks.
@@ -115,6 +121,7 @@ func newExecutionTracker(actions []gitopsplan.Action) *executionTracker {
 		}
 		tracker.outcomes[index] = ActionOutcome{
 			PlanIndex:      index,
+			ResourceID:     safeActionResourceID(action.ResourceType, action.Operation, action.ResourceID),
 			ResourceType:   safeResourceType(action.ResourceType),
 			Operation:      safeActionOperation(action.Operation),
 			Status:         status,
@@ -182,6 +189,7 @@ func cloneExecutionReport(report ExecutionReport) ExecutionReport {
 	cloned := ExecutionReport{
 		FailedActionIndex: report.FailedActionIndex,
 		FailurePhase:      report.FailurePhase,
+		FailureCause:      report.FailureCause,
 		ActionOutcomes:    make([]ActionOutcome, len(report.ActionOutcomes)),
 	}
 	for index, outcome := range report.ActionOutcomes {
@@ -264,6 +272,7 @@ func failedExecutionWithPhase(result *Result, tracker *executionTracker, failedI
 	}
 	report := tracker.report(failedIndex)
 	report.FailurePhase = phase
+	report.FailureCause = classifyExecutionFailureCause(cause)
 	return redactFailureResult(result), &ExecutionError{cause: cause, report: report}
 }
 

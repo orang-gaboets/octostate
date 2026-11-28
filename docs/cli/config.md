@@ -427,11 +427,35 @@ Live apply output fields:
 When live execution stops after the apply result has been initialized, the
 command writes a `status: "failure"` JSON envelope to stdout and exits with
 code `1`. Its data contains only `desired_config_identity`, `organization`,
-`plan_summary`, and `execution_report`; it omits action resource IDs, messages,
-field values, unresolved member identities, and raw GitHub error details. The
-stderr diagnostic uses a generic execution error message. This redaction
-applies to the failure envelope and its generic diagnostic; separate `--verbose`
-GitHub logs are not covered by this guarantee.
+`plan_summary`, and `execution_report`; it omits action messages, field
+values, unresolved member identities, and raw GitHub error details. Each
+execution report action outcome includes a safely formatted `resource_id`:
+email invitation IDs are shown as `email:<redacted>`, control characters are
+escaped, and IDs are omitted when the resource type or operation is unknown.
+Other action IDs, including usernames and numeric invitation user IDs, remain
+visible to correlate partial execution with the current plan.
+
+`execution_report.failure_cause` contains one stable, safe category:
+`unauthorized`, `forbidden`, `not_found`, `validation_failed`,
+`rate_limited`, `canceled`, `deadline_exceeded`, `network`, or `other`.
+When multiple typed causes are joined, classification precedence is canceled,
+deadline exceeded, rate limited, unauthorized, forbidden, not found,
+validation failed, network, then other. Rate limits take precedence over
+forbidden because GitHub reports rate limits with HTTP 403. This category does
+not change action outcome statuses; an error from an entered write remains
+`outcome_unknown`, including for HTTP 4xx responses.
+
+The stderr diagnostic identifies the failed action using its zero-based plan
+index, operation, resource type, safely quoted resource ID, and failure cause.
+Batch failures use their `failure_phase` and cause. Neither the failure report
+nor the diagnostic includes raw upstream error text, GitHub response bodies,
+request URLs, or credentials. This redaction guarantee does not cover separate
+`--verbose` GitHub logs.
+
+For example, an action failure can produce
+`apply execution failed at plan index 1 (create organization_member, resource_id="bob"): forbidden`;
+a batch cancellation can produce
+`apply execution failed during invite_username_resolution: canceled`.
 
 `execution_report.failed_action_index` and each action's `plan_index` are
 zero-based indexes into the plan built for that invocation. CLI apply builds a
@@ -444,8 +468,9 @@ is `-1` and `failure_phase` identifies the affected phase; for example,
 lookups before invitation writes began, and
 `team_create_dependency_resolution` means grouped team creates are blocked by
 unresolved parent dependencies.
-Each action outcome contains its resource type, operation, status, confirmed
-step labels, and an optional uncertain step label. Statuses are:
+Each action outcome contains its resource ID, resource type, operation,
+status, confirmed step labels, and an optional uncertain step label. Statuses
+are:
 
 - `completed`: all writes for the action returned successfully
 - `failed_before_write`: the action failed before a mutation call began

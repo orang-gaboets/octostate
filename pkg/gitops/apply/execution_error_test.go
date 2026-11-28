@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -121,6 +124,267 @@ func TestExecutionErrorReportReturnsDeepCopy(t *testing.T) {
 	}
 }
 
+func TestSafeActionResourceIDRedactsSensitiveIDsAndEscapesControls(t *testing.T) {
+	tests := []struct {
+		name       string
+		resource   gitopsplan.ActionResourceType
+		operation  gitopsplan.ActionOperation
+		resourceID string
+		want       string
+	}{
+		{
+			name:       "repository ID",
+			resource:   gitopsplan.ActionResourceTypeRepository,
+			operation:  gitopsplan.ActionOperationUpdate,
+			resourceID: "org/repo",
+			want:       "org/repo",
+		},
+		{
+			name:       "team ID",
+			resource:   gitopsplan.ActionResourceTypeTeam,
+			operation:  gitopsplan.ActionOperationCreate,
+			resourceID: "platform",
+			want:       "platform",
+		},
+		{
+			name:       "invite email",
+			resource:   gitopsplan.ActionResourceTypeInvite,
+			operation:  gitopsplan.ActionOperationCreate,
+			resourceID: "email:private@example.com",
+			want:       "email:<redacted>",
+		},
+		{
+			name:       "invite username",
+			resource:   gitopsplan.ActionResourceTypeInvite,
+			operation:  gitopsplan.ActionOperationCreate,
+			resourceID: "username:octocat",
+			want:       "username:octocat",
+		},
+		{
+			name:       "invite user ID",
+			resource:   gitopsplan.ActionResourceTypeInvite,
+			operation:  gitopsplan.ActionOperationCreate,
+			resourceID: "user_id:42",
+			want:       "user_id:42",
+		},
+		{
+			name:       "email marker is always redacted",
+			resource:   gitopsplan.ActionResourceType("unknown"),
+			operation:  gitopsplan.ActionOperation("unknown"),
+			resourceID: "email:repo@example.com",
+			want:       "email:<redacted>",
+		},
+		{
+			name:       "control characters and quotes",
+			resource:   gitopsplan.ActionResourceTypeTeam,
+			operation:  gitopsplan.ActionOperationCreate,
+			resourceID: "team\n\t\"\\\x01",
+			want:       "team\\n\\t\\\"\\\\\\x01",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := safeActionResourceID(test.resource, test.operation, test.resourceID); got != test.want {
+				t.Errorf("safeActionResourceID(%q) = %q, want %q", test.resourceID, got, test.want)
+			}
+		})
+	}
+}
+
+func TestExecutionTrackerOmitsResourceIDsForUnknownActionCategories(t *testing.T) {
+	tracker := newExecutionTracker([]gitopsplan.Action{
+		{
+			ResourceType: gitopsplan.ActionResourceTypeOrganizationMember,
+			Operation:    gitopsplan.ActionOperation("ghp_sensitive"),
+			ResourceID:   "ghp_sensitive",
+		},
+		{
+			ResourceType: gitopsplan.ActionResourceType("private@example.com"),
+			Operation:    gitopsplan.ActionOperationCreate,
+			ResourceID:   "private-member",
+		},
+		{
+			ResourceType: gitopsplan.ActionResourceType("private@example.com"),
+			Operation:    gitopsplan.ActionOperationCreate,
+			ResourceID:   "email:hidden@example.com",
+		},
+	})
+
+	want := []string{"", "", "email:<redacted>"}
+	for index, resourceID := range want {
+		if got := tracker.outcomes[index].ResourceID; got != resourceID {
+			t.Errorf("action %d resource ID = %q, want %q", index, got, resourceID)
+		}
+	}
+
+	encoded, err := json.Marshal(tracker.report(-1))
+	if err != nil {
+		t.Fatalf("marshal execution report: %v", err)
+	}
+	assertSafeText(t, string(encoded), "ghp_sensitive", "private@example.com", "private-member")
+}
+
+func TestExecutionReportJSONContainsEscapedResourceIDs(t *testing.T) {
+	tracker := newExecutionTracker([]gitopsplan.Action{{
+		ResourceType: gitopsplan.ActionResourceTypeTeam,
+		Operation:    gitopsplan.ActionOperationCreate,
+		ResourceID:   "platform\nsecret\t",
+		Executable:   true,
+	}})
+	report := tracker.report(0)
+	encoded, err := json.Marshal(report)
+	if err != nil {
+		t.Fatalf("marshal execution report: %v", err)
+	}
+	if strings.Contains(string(encoded), "platform\nsecret") {
+		t.Fatalf("serialized report contains a literal control character: %q", encoded)
+	}
+	var decoded ExecutionReport
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatalf("unmarshal execution report: %v", err)
+	}
+	if got, want := decoded.ActionOutcomes[0].ResourceID, "platform\\nsecret\\t"; got != want {
+		t.Errorf("decoded safe resource ID = %q, want %q", got, want)
+	}
+}
+
+func TestClassifyExecutionFailureCause(t *testing.T) {
+	rateLimitErr := &gh.RateLimitError{}
+	abuseRateLimitErr := &gh.AbuseRateLimitError{}
+	networkErr := &net.DNSError{Err: "lookup failed", Name: "private.example", IsTimeout: true}
+
+	tests := []struct {
+		name string
+		err  error
+		want ExecutionFailureCause
+	}{
+		{name: "canceled", err: context.Canceled, want: ExecutionFailureCauseCanceled},
+		{name: "deadline exceeded", err: context.DeadlineExceeded, want: ExecutionFailureCauseDeadlineExceeded},
+		{name: "primary rate limit", err: rateLimitErr, want: ExecutionFailureCauseRateLimited},
+		{name: "secondary rate limit", err: abuseRateLimitErr, want: ExecutionFailureCauseRateLimited},
+		{name: "unauthorized", err: githubpkg.ErrUnauthorized, want: ExecutionFailureCauseUnauthorized},
+		{name: "forbidden", err: githubpkg.ErrForbidden, want: ExecutionFailureCauseForbidden},
+		{name: "not found", err: githubpkg.ErrNotFound, want: ExecutionFailureCauseNotFound},
+		{name: "validation failed", err: githubpkg.ErrValidationFailed, want: ExecutionFailureCauseValidationFailed},
+		{name: "invalid field value", err: githubpkg.ErrInvalidFieldValue, want: ExecutionFailureCauseValidationFailed},
+		{name: "missing required field", err: githubpkg.ErrMissingRequiredField, want: ExecutionFailureCauseValidationFailed},
+		{name: "network", err: networkErr, want: ExecutionFailureCauseNetwork},
+		{name: "unknown error with hostile text", err: errors.New("private@example.com ghp_sensitive response body"), want: ExecutionFailureCauseOther},
+		{name: "nil error", err: nil, want: ExecutionFailureCauseOther},
+		{name: "canceled precedes deadline", err: errors.Join(context.DeadlineExceeded, context.Canceled), want: ExecutionFailureCauseCanceled},
+		{name: "deadline precedes rate limit", err: errors.Join(rateLimitErr, context.DeadlineExceeded), want: ExecutionFailureCauseDeadlineExceeded},
+		{name: "rate limit precedes forbidden", err: errors.Join(githubpkg.ErrForbidden, rateLimitErr), want: ExecutionFailureCauseRateLimited},
+		{name: "unauthorized precedes forbidden", err: errors.Join(githubpkg.ErrForbidden, githubpkg.ErrUnauthorized), want: ExecutionFailureCauseUnauthorized},
+		{name: "forbidden precedes not found", err: errors.Join(githubpkg.ErrNotFound, githubpkg.ErrForbidden), want: ExecutionFailureCauseForbidden},
+		{name: "not found precedes validation", err: errors.Join(githubpkg.ErrValidationFailed, githubpkg.ErrNotFound), want: ExecutionFailureCauseNotFound},
+		{name: "validation precedes network", err: errors.Join(networkErr, githubpkg.ErrValidationFailed), want: ExecutionFailureCauseValidationFailed},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := classifyExecutionFailureCause(test.err); got != test.want {
+				t.Errorf("failure cause = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestExecutionErrorErrorFormatsSafeActionAndBatchContext(t *testing.T) {
+	tests := []struct {
+		name   string
+		report ExecutionReport
+		want   string
+	}{{
+		name: "failed action",
+		report: ExecutionReport{
+			FailedActionIndex: 3,
+			FailureCause:      ExecutionFailureCauseForbidden,
+			ActionOutcomes: []ActionOutcome{
+				{},
+				{},
+				{},
+				{
+					PlanIndex:    3,
+					ResourceID:   safeActionResourceID(gitopsplan.ActionResourceTypeTeam, gitopsplan.ActionOperationCreate, "team\nname"),
+					ResourceType: gitopsplan.ActionResourceTypeTeam,
+					Operation:    gitopsplan.ActionOperationCreate,
+				},
+			},
+		},
+		want: `apply execution failed at plan index 3 (create team, resource_id="team\nname"): forbidden`,
+	}, {
+		name: "batch failure",
+		report: ExecutionReport{
+			FailedActionIndex: -1,
+			FailurePhase:      ExecutionFailurePhaseInviteUsernameResolution,
+			FailureCause:      ExecutionFailureCauseCanceled,
+			ActionOutcomes:    []ActionOutcome{},
+		},
+		want: "apply execution failed during invite_username_resolution: canceled",
+	}, {
+		name: "unknown action and phase",
+		report: ExecutionReport{
+			FailedActionIndex: -1,
+			FailureCause:      ExecutionFailureCauseRateLimited,
+			ActionOutcomes:    []ActionOutcome{},
+		},
+		want: "apply execution failed: rate_limited",
+	}}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			executionErr := &ExecutionError{
+				cause:  errors.New("private@example.com ghp_secret https://api.github.test private response body"),
+				report: test.report,
+			}
+			got := executionErr.Error()
+			if got != test.want {
+				t.Errorf("ExecutionError.Error() = %q, want %q", got, test.want)
+			}
+			assertSafeText(t, got, "private@example.com", "ghp_secret", "api.github.test", "private response body")
+		})
+	}
+}
+
+func TestExecuteForbiddenMutationRemainsOutcomeUnknown(t *testing.T) {
+	calls := 0
+	writeErr := githubpkg.WrapError(&gh.ErrorResponse{
+		Response: &http.Response{
+			StatusCode: http.StatusForbidden,
+			Body:       io.NopCloser(strings.NewReader("private response body")),
+		},
+		Message: "forbidden for private@example.com with ghp_sensitive",
+	}, "edit organization membership")
+	orgService := &testOrganizationService{editOrgMembershipFunc: func(context.Context, string, string, *gh.Membership) (*gh.Membership, *gh.Response, error) {
+		calls++
+		return nil, nil, writeErr
+	}}
+	plan := oneMembershipCreatePlan("org-a", "member")
+
+	_, err := Execute(context.Background(), testApplyOptions(
+		config.OrganizationConfig{Organization: "org-a", Members: []config.OrganizationMemberSpec{{Username: "member", Role: "member"}}},
+		&state.OrganizationState{Organization: "org-a"},
+		plan,
+		withOrganizationService(orgService),
+	))
+	if !errors.Is(err, githubpkg.ErrForbidden) || calls != 1 {
+		t.Fatalf("Execute error = %v, mutation calls = %d; want forbidden after one entered mutation", err, calls)
+	}
+	report := executionReportFromError(t, err)
+	if report.FailureCause != ExecutionFailureCauseForbidden {
+		t.Errorf("failure cause = %q, want forbidden", report.FailureCause)
+	}
+	if got := report.ActionOutcomes[0]; got.Status != ActionOutcomeStatusOutcomeUnknown || got.UncertainStep != "set_membership" {
+		t.Errorf("forbidden mutation outcome = %#v, want outcome_unknown with uncertain step", got)
+	}
+	wantDiagnostic := `apply execution failed at plan index 0 (create organization_member, resource_id="member"): forbidden`
+	if err.Error() != wantDiagnostic {
+		t.Errorf("ExecutionError.Error() = %q, want %q", err, wantDiagnostic)
+	}
+	assertSafeText(t, err.Error(), "private response body", "private@example.com", "ghp_sensitive")
+}
+
 func TestTrackedServicesRecordEveryCurrentMutationMethod(t *testing.T) {
 	tracker := newExecutionTracker([]gitopsplan.Action{{Executable: true}})
 	tracker.beginAction(0)
@@ -205,6 +469,9 @@ func assertInitialFailureReport(t *testing.T, report ExecutionReport, rawCause s
 	if report.FailedActionIndex != 1 {
 		t.Fatalf("failed action index = %d, want 1", report.FailedActionIndex)
 	}
+	if report.FailureCause != ExecutionFailureCauseOther {
+		t.Errorf("failure cause = %q, want %q", report.FailureCause, ExecutionFailureCauseOther)
+	}
 	if len(report.ActionOutcomes) != 4 {
 		t.Fatalf("action outcome count = %d, want 4", len(report.ActionOutcomes))
 	}
@@ -214,9 +481,13 @@ func assertInitialFailureReport(t *testing.T, report ExecutionReport, rawCause s
 		ActionOutcomeStatusNotAttempted,
 		ActionOutcomeStatusSkipped,
 	}
+	wantResourceIDs := []string{"a-complete", "b-fail", "c-not-attempted", "email:<redacted>"}
 	for i, want := range wantStatuses {
 		if got := report.ActionOutcomes[i].Status; got != want {
 			t.Errorf("action %d status = %q, want %q", i, got, want)
+		}
+		if got := report.ActionOutcomes[i].ResourceID; got != wantResourceIDs[i] {
+			t.Errorf("action %d resource ID = %q, want %q", i, got, wantResourceIDs[i])
 		}
 		if got := report.ActionOutcomes[i].PlanIndex; got != i {
 			t.Errorf("action %d plan index = %d, want %d", i, got, i)
@@ -490,6 +761,12 @@ func TestExecuteGroupedTeamDependencyFailureUsesBatchAttribution(t *testing.T) {
 	if report.FailurePhase != ExecutionFailurePhaseTeamCreateDependencyResolution {
 		t.Errorf("failure phase = %q, want %q", report.FailurePhase, ExecutionFailurePhaseTeamCreateDependencyResolution)
 	}
+	if report.FailureCause != ExecutionFailureCauseValidationFailed {
+		t.Errorf("failure cause = %q, want validation_failed", report.FailureCause)
+	}
+	if got := err.Error(); got != "apply execution failed during team_create_dependency_resolution: validation_failed" {
+		t.Errorf("ExecutionError.Error() = %q, want safe batch diagnostic", got)
+	}
 	wantStatuses := []ActionOutcomeStatus{ActionOutcomeStatusCompleted, ActionOutcomeStatusNotAttempted, ActionOutcomeStatusNotAttempted}
 	for index, want := range wantStatuses {
 		if got := report.ActionOutcomes[index].Status; got != want {
@@ -606,6 +883,12 @@ func TestExecuteInvitePreResolutionParentCancellationHasNoActionIndex(t *testing
 	}
 	if report.FailurePhase != ExecutionFailurePhaseInviteUsernameResolution {
 		t.Errorf("failure phase = %q, want %q", report.FailurePhase, ExecutionFailurePhaseInviteUsernameResolution)
+	}
+	if report.FailureCause != ExecutionFailureCauseCanceled {
+		t.Errorf("failure cause = %q, want canceled", report.FailureCause)
+	}
+	if got := err.Error(); got != "apply execution failed during invite_username_resolution: canceled" {
+		t.Errorf("ExecutionError.Error() = %q, want safe batch diagnostic", got)
 	}
 	encoded, marshalErr := json.Marshal(report)
 	if marshalErr != nil {

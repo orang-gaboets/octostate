@@ -261,17 +261,30 @@ func TestExecuteReviewedFailureIndexesReferToFreshPlan(t *testing.T) {
 	if report.FailedActionIndex != 1 {
 		t.Fatalf("failed action index = %d, want fresh-plan index 1", report.FailedActionIndex)
 	}
+	if report.FailureCause != ExecutionFailureCauseOther {
+		t.Errorf("failure cause = %q, want other", report.FailureCause)
+	}
 	if len(report.ActionOutcomes) != 2 {
 		t.Fatalf("action outcome count = %d, want 2", len(report.ActionOutcomes))
 	}
 	if got := report.ActionOutcomes[1].PlanIndex; got != 1 {
 		t.Fatalf("failed action plan index = %d, want 1", got)
 	}
+	if got := report.ActionOutcomes[0].ResourceID; got != "orang-gaboets/repo-b" {
+		t.Errorf("completed action resource ID = %q, want orang-gaboets/repo-b", got)
+	}
+	if got := report.ActionOutcomes[1].ResourceID; got != "orang-gaboets/repo-c" {
+		t.Errorf("failed action resource ID = %q, want orang-gaboets/repo-c", got)
+	}
 	if got := report.ActionOutcomes[0].Status; got != ActionOutcomeStatusCompleted {
 		t.Errorf("repo-b status = %q, want completed", got)
 	}
 	if got := report.ActionOutcomes[1].Status; got != ActionOutcomeStatusOutcomeUnknown {
 		t.Errorf("repo-c status = %q, want outcome_unknown", got)
+	}
+	wantDiagnostic := `apply execution failed at plan index 1 (create repository, resource_id="orang-gaboets/repo-c"): other`
+	if !strings.Contains(err.Error(), wantDiagnostic) {
+		t.Errorf("ExecuteReviewed error = %q, want safe action diagnostic %q", err, wantDiagnostic)
 	}
 	if created[1] != "repo-c" || previousPlan.Actions[1].ResourceID != repositoryResourceID("orang-gaboets", "repo-b") {
 		t.Fatalf("index 1 did not shift from prior plan repo-b to current failure repo-c")

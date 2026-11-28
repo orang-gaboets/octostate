@@ -221,6 +221,10 @@ func TestApplyConfigCommandReportsExecutionFailure(t *testing.T) {
 					{Username: "alice", Role: "member"},
 					{Username: "bob", Role: "member"},
 				},
+				Invites: []gitopsconfig.InviteSpec{{
+					Email: gitopsconfig.OptionalString{Present: true, Value: secretIdentity},
+					Role:  "direct_member",
+				}},
 			}
 			identity, err := gitopsconfig.DesiredStateIdentity(cfg)
 			if err != nil {
@@ -229,6 +233,7 @@ func TestApplyConfigCommandReportsExecutionFailure(t *testing.T) {
 			plan := &gitopsplan.Report{Organization: "org-a", Actions: []gitopsplan.Action{
 				{ResourceType: gitopsplan.ActionResourceTypeOrganizationMember, Operation: gitopsplan.ActionOperationCreate, ResourceID: "alice", Executable: true, Message: "add alice"},
 				{ResourceType: gitopsplan.ActionResourceTypeOrganizationMember, Operation: gitopsplan.ActionOperationCreate, ResourceID: "bob", Executable: true, Message: "add bob"},
+				{ResourceType: gitopsplan.ActionResourceTypeInvite, Operation: gitopsplan.ActionOperationCreate, ResourceID: "email:" + secretIdentity, Executable: true, Message: "invite " + secretIdentity},
 			}}
 			orgService := applyFailureOrgService{MockOrganizationService: internalauth.MockOrganizationService{}, failUser: "bob", err: apiErr}
 			client := internalauth.MockClient{
@@ -266,6 +271,10 @@ func TestApplyConfigCommandReportsExecutionFailure(t *testing.T) {
 			if strings.Contains(err.Error(), secretIdentity) || strings.Contains(err.Error(), secretToken) || strings.Contains(err.Error(), "private response body") {
 				t.Fatalf("command error exposed sensitive data: %q", err.Error())
 			}
+			wantDiagnostic := `apply execution failed at plan index 1 (create organization_member, resource_id="bob"): other`
+			if !strings.Contains(err.Error(), wantDiagnostic) {
+				t.Errorf("command error = %q, want safe execution diagnostic %q", err, wantDiagnostic)
+			}
 			if errBuf.Len() != 0 {
 				t.Fatalf("command wrote unexpected stderr: %q", errBuf.String())
 			}
@@ -283,14 +292,20 @@ func TestApplyConfigCommandReportsExecutionFailure(t *testing.T) {
 			if data.DesiredConfigIdentity != identity || data.Organization != "org-a" {
 				t.Fatalf("failure data lost desired identity or organization: %#v", data)
 			}
-			if data.ExecutionReport.FailedActionIndex != 1 || len(data.ExecutionReport.ActionOutcomes) != 2 || data.ExecutionReport.ActionOutcomes[0].Status != gitopsapply.ActionOutcomeStatusCompleted || data.ExecutionReport.ActionOutcomes[1].Status != gitopsapply.ActionOutcomeStatusOutcomeUnknown {
+			if data.ExecutionReport.FailedActionIndex != 1 || data.ExecutionReport.FailureCause != gitopsapply.ExecutionFailureCauseOther || len(data.ExecutionReport.ActionOutcomes) != 3 || data.ExecutionReport.ActionOutcomes[0].Status != gitopsapply.ActionOutcomeStatusCompleted || data.ExecutionReport.ActionOutcomes[1].Status != gitopsapply.ActionOutcomeStatusOutcomeUnknown || data.ExecutionReport.ActionOutcomes[2].Status != gitopsapply.ActionOutcomeStatusNotAttempted {
 				t.Fatalf("unexpected safe execution report: %#v", data.ExecutionReport)
+			}
+			wantResourceIDs := []string{"alice", "bob", "email:<redacted>"}
+			for index, want := range wantResourceIDs {
+				if got := data.ExecutionReport.ActionOutcomes[index].ResourceID; got != want {
+					t.Errorf("action %d resource ID = %q, want %q", index, got, want)
+				}
 			}
 			if !reflect.DeepEqual(data.ExecutionReport.ActionOutcomes[0].ConfirmedSteps, []string{"set_membership"}) || data.ExecutionReport.ActionOutcomes[1].UncertainStep != "set_membership" {
 				t.Fatalf("CLI failure report lost confirmed or uncertain steps: %#v", data.ExecutionReport.ActionOutcomes)
 			}
-			for _, output := range []string{out.String(), errBuf.String()} {
-				if strings.Contains(output, "alice") || strings.Contains(output, "bob") || strings.Contains(output, secretIdentity) || strings.Contains(output, secretToken) || strings.Contains(output, "private response body") {
+			for _, output := range []string{out.String(), err.Error(), errBuf.String()} {
+				if strings.Contains(output, secretIdentity) || strings.Contains(output, secretToken) || strings.Contains(output, "private response body") {
 					t.Fatalf("CLI output exposed sensitive apply data: %q", output)
 				}
 			}
