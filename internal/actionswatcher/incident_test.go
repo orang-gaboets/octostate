@@ -1,0 +1,310 @@
+package actionswatcher
+
+import (
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestReconcileEventRecordsLateFailureWithoutRegressingStatus(t *testing.T) {
+	repo := RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}
+	first := testAttempt(1, "failure", "2026-11-28T10:00:00Z")
+	latest := testAttempt(3, "success", "2026-11-28T12:00:00Z")
+	state := IncidentState{WorkflowID: 7, WorkflowName: "CI", Status: StatusRecovered, FirstFailure: first, Latest: latest, LatestFailure: first}
+	body, err := RenderBodyChecked(repo, state, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := IssueSnapshot{Number: 12, State: "open", AuthorLogin: "watcher[bot]", Title: incidentTitle("CI"), Body: body, Labels: []string{ManagedLabel, RecoveredLabel}, Comments: []CommentSnapshot{{ID: 1, AuthorLogin: "watcher[bot]", Body: failureComment(first).Body}}}
+	lateFailure := testAttempt(2, "failure", "2026-11-28T11:00:00Z")
+
+	change, err := ReconcileEvent(repo, "watcher[bot]", lateFailure, []IssueSnapshot{issue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if change.Action != ActionUpdate || change.Status != StatusRecovered {
+		t.Fatalf("got action %q and status %q, want update and recovered", change.Action, change.Status)
+	}
+	if change.Body != issue.Body || len(change.AddLabels) != 0 || len(change.RemoveLabels) != 0 {
+		t.Fatalf("late failure changed status state: body changed=%t add=%v remove=%v", change.Body != issue.Body, change.AddLabels, change.RemoveLabels)
+	}
+	if len(change.Comments) != 1 || !strings.Contains(change.Comments[0].Body, "run_id=2") {
+		t.Fatalf("late failure evidence comments = %#v, want one comment for run 2", change.Comments)
+	}
+}
+
+func TestMonitoredWorkflowAllowlist(t *testing.T) {
+	t.Parallel()
+
+	want := map[string]string{
+		"CI":                          ".github/workflows/ci.yml",
+		"CodeQL Security":             ".github/workflows/codeql.yml",
+		"Go vulnerability monitoring": ".github/workflows/govulncheck.yml",
+		"Go toolchain remediation":    ".github/workflows/go-toolchain-remediation.yml",
+		"Release Please":              ".github/workflows/release-please.yml",
+		"Contributor showcase":        ".github/workflows/contributors.yml",
+		"Trusted Live Integration":    ".github/workflows/live-integration.yml",
+	}
+	for name, path := range want {
+		if !IsMonitoredWorkflow(name) || WorkflowPath(name) != path {
+			t.Errorf("workflow %q path=%q, want %q", name, WorkflowPath(name), path)
+		}
+	}
+	for _, name := range []string{"Auto-merge Release Please PRs", "Octostate Config Review", "untrusted"} {
+		if IsMonitoredWorkflow(name) {
+			t.Errorf("unexpectedly monitored workflow %q", name)
+		}
+	}
+}
+
+func TestEventAndConclusionEligibility(t *testing.T) {
+	t.Parallel()
+
+	for _, event := range []string{"push", "schedule", "workflow_dispatch"} {
+		if !IsEligibleEvent(event) {
+			t.Errorf("event %q should be eligible", event)
+		}
+	}
+	for _, event := range []string{"pull_request", "workflow_run", "repository_dispatch"} {
+		if IsEligibleEvent(event) {
+			t.Errorf("event %q should be ineligible", event)
+		}
+	}
+	for _, conclusion := range []string{"failure", "timed_out", "startup_failure"} {
+		if !IsFailureConclusion(conclusion) {
+			t.Errorf("conclusion %q should be a failure", conclusion)
+		}
+	}
+	for _, conclusion := range []string{"success", "cancelled", "action_required", "neutral", "skipped"} {
+		if IsFailureConclusion(conclusion) {
+			t.Errorf("conclusion %q should not be a failure", conclusion)
+		}
+	}
+}
+
+func TestReconcileEventSkipsFailureOlderThanIncidentWindow(t *testing.T) {
+	repo := RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}
+	first := testAttempt(2, "failure", "2026-11-28T11:00:00Z")
+	state := IncidentState{WorkflowID: 7, WorkflowName: "CI", Status: StatusFailing, FirstFailure: first, Latest: first, LatestFailure: first}
+	body, err := RenderBodyChecked(repo, state, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := IssueSnapshot{Number: 12, State: "open", AuthorLogin: "watcher[bot]", Title: incidentTitle("CI"), Body: body, Labels: []string{ManagedLabel, FailingLabel}, Comments: []CommentSnapshot{{ID: 1, AuthorLogin: "watcher[bot]", Body: failureComment(first).Body}}}
+	olderFailure := testAttempt(1, "failure", "2026-11-28T10:00:00Z")
+
+	change, err := ReconcileEvent(repo, "watcher[bot]", olderFailure, []IssueSnapshot{issue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if change.Action != ActionNoop || len(change.Comments) != 0 || len(change.AddLabels) != 0 || len(change.RemoveLabels) != 0 {
+		t.Fatalf("older failure was not skipped: %#v", change)
+	}
+}
+
+func TestReconcileEventCreatesNewIncidentOnlyAfterClosure(t *testing.T) {
+	repo := RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}
+	closedAt := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	latest := testAttempt(2, "success", "2026-11-28T11:00:00Z")
+	state := IncidentState{WorkflowID: 7, WorkflowName: "CI", Status: StatusRecovered, FirstFailure: testAttempt(1, "failure", "2026-11-28T10:00:00Z"), Latest: latest, LatestFailure: testAttempt(1, "failure", "2026-11-28T10:00:00Z")}
+	closedBody, err := RenderBodyChecked(repo, state, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := IssueSnapshot{Number: 12, State: "closed", ClosedAt: &closedAt, AuthorLogin: "watcher[bot]", Title: incidentTitle("CI"), Body: closedBody}
+	preClosureFailure := testAttempt(3, "failure", "2026-11-28T11:30:00Z")
+	postClosureFailure := testAttempt(4, "failure", "2026-11-28T13:00:00Z")
+
+	change, err := ReconcileEvent(repo, "watcher[bot]", preClosureFailure, []IssueSnapshot{closed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if change.Action != ActionNoop {
+		t.Fatalf("pre-closure event action = %q, want no-op", change.Action)
+	}
+
+	change, err = ReconcileEvent(repo, "watcher[bot]", postClosureFailure, []IssueSnapshot{closed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if change.Action != ActionCreate || change.PreviousIssueNumber != closed.Number || change.Status != StatusFailing {
+		t.Fatalf("post-closure event change = %#v, want linked failing incident", change)
+	}
+}
+
+func TestReconcileEventDeduplicatesFailureByRunAndAttempt(t *testing.T) {
+	repo := RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}
+	failure := testAttempt(1, "failure", "2026-11-28T10:00:00Z")
+	state := IncidentState{WorkflowID: 7, WorkflowName: "CI", Status: StatusFailing, FirstFailure: failure, Latest: failure, LatestFailure: failure}
+	comment := failureComment(failure)
+	body, err := RenderBodyChecked(repo, state, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := IssueSnapshot{Number: 12, State: "open", AuthorLogin: "watcher[bot]", Title: incidentTitle("CI"), Body: body, Labels: []string{ManagedLabel, FailingLabel}, Comments: []CommentSnapshot{{ID: 1, AuthorLogin: "watcher[bot]", Body: comment.Body}}}
+
+	change, err := ReconcileEvent(repo, "watcher[bot]", failure, []IssueSnapshot{issue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if change.Action != ActionNoop || len(change.Comments) != 0 {
+		t.Fatalf("duplicate failure produced a change: %#v", change)
+	}
+}
+
+func TestReconcileEventTreatsRerunAttemptAsDistinctFailure(t *testing.T) {
+	repo := RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}
+	first := testAttempt(5, "failure", "2026-11-28T10:00:00Z")
+	state := IncidentState{WorkflowID: 7, WorkflowName: "CI", Status: StatusFailing, FirstFailure: first, Latest: first, LatestFailure: first}
+	body, err := RenderBodyChecked(repo, state, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := IssueSnapshot{Number: 12, State: "open", AuthorLogin: "watcher[bot]", Title: incidentTitle("CI"), Body: body, Labels: []string{ManagedLabel, FailingLabel}, Comments: []CommentSnapshot{{ID: 1, AuthorLogin: "watcher[bot]", Body: failureComment(first).Body}}}
+	rerun := first
+	rerun.Attempt = 2
+	rerun.StartedAt = first.StartedAt.Add(time.Hour)
+	rerun.CompletedAt = rerun.StartedAt.Add(time.Minute)
+	rerun.HTMLURL += "/attempts/2"
+
+	change, err := ReconcileEvent(repo, "watcher[bot]", rerun, []IssueSnapshot{issue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if change.Action != ActionUpdate || len(change.Comments) != 1 || !strings.Contains(change.Comments[0].Body, "attempt=2") {
+		t.Fatalf("rerun attempt was not recorded separately: %#v", change)
+	}
+}
+
+func TestFailureMarkersRejectDuplicateIdentityFields(t *testing.T) {
+	t.Parallel()
+
+	comment := CommentSnapshot{
+		AuthorLogin: "watcher[bot]",
+		Body:        "A failure.\n\n<!-- actions-watcher:failure:v1 workflow_id=7 run_id=5 run_id=6 -->",
+	}
+	if _, err := failureMarkers([]CommentSnapshot{comment}, "watcher[bot]", 7); err == nil {
+		t.Fatal("malformed duplicate run_id fields were accepted")
+	}
+}
+
+func TestHumanCommentCannotDeduplicateAppFailureEvidence(t *testing.T) {
+	repo := RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}
+	failure := testAttempt(1, "failure", "2026-11-28T10:00:00Z")
+	state := IncidentState{WorkflowID: 7, WorkflowName: "CI", Status: StatusFailing, FirstFailure: failure, Latest: failure, LatestFailure: failure}
+	body, err := RenderBodyChecked(repo, state, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := IssueSnapshot{
+		Number: 12, State: "open", AuthorLogin: "watcher[bot]", Title: incidentTitle("CI"), Body: body,
+		Labels: []string{ManagedLabel, FailingLabel}, Comments: []CommentSnapshot{{ID: 1, AuthorLogin: "maintainer", Body: failureComment(failure).Body}},
+	}
+
+	change, err := ReconcileEvent(repo, "watcher[bot]", failure, []IssueSnapshot{issue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if change.Action != ActionUpdate || len(change.Comments) != 1 || change.Comments[0].Marker != failureMarker(failure) {
+		t.Fatalf("human comment incorrectly deduplicated App evidence: %#v", change)
+	}
+}
+
+func TestReconcileEventTransitionsRecoveryAndRegression(t *testing.T) {
+	repo := RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}
+	first := testAttempt(1, "failure", "2026-11-28T10:00:00Z")
+	state := IncidentState{WorkflowID: 7, WorkflowName: "CI", Status: StatusFailing, FirstFailure: first, Latest: first, LatestFailure: first}
+	body, err := RenderBodyChecked(repo, state, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure := failureComment(first)
+	issue := IssueSnapshot{Number: 12, State: "open", AuthorLogin: "watcher[bot]", Title: incidentTitle("CI"), Body: body, Labels: []string{ManagedLabel, FailingLabel}, Comments: []CommentSnapshot{{ID: 1, AuthorLogin: "watcher[bot]", Body: failure.Body}}}
+
+	recovery := testAttempt(2, "success", "2026-11-28T11:00:00Z")
+	change, err := ReconcileEvent(repo, "watcher[bot]", recovery, []IssueSnapshot{issue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if change.Action != ActionUpdate || change.Status != StatusRecovered || !hasLabel(change.AddLabels, RecoveredLabel) || !hasLabel(change.RemoveLabels, FailingLabel) {
+		t.Fatalf("recovery change = %#v", change)
+	}
+	if len(change.Comments) != 1 || !strings.Contains(change.Comments[0].Marker, recoveryPrefix) {
+		t.Fatalf("recovery comments = %#v", change.Comments)
+	}
+
+	issue.Body = change.Body
+	issue.Labels = []string{ManagedLabel, RecoveredLabel}
+	issue.Comments = append(issue.Comments, CommentSnapshot{ID: 2, AuthorLogin: "watcher[bot]", Body: change.Comments[0].Body})
+	regression := testAttempt(3, "failure", "2026-11-28T12:00:00Z")
+	change, err = ReconcileEvent(repo, "watcher[bot]", regression, []IssueSnapshot{issue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if change.Action != ActionUpdate || change.Status != StatusFailing || !hasLabel(change.AddLabels, FailingLabel) || !hasLabel(change.RemoveLabels, RecoveredLabel) {
+		t.Fatalf("regression change = %#v", change)
+	}
+	if len(change.Comments) != 1 || !strings.Contains(change.Comments[0].Body, "A workflow failure was observed.") {
+		t.Fatalf("regression comments = %#v", change.Comments)
+	}
+}
+
+func TestReconcileEventPreservesMaintainerBodyContent(t *testing.T) {
+	repo := RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}
+	first := testAttempt(1, "failure", "2026-11-28T10:00:00Z")
+	state := IncidentState{WorkflowID: 7, WorkflowName: "CI", Status: StatusFailing, FirstFailure: first, Latest: first, LatestFailure: first}
+	body, err := RenderBodyChecked(repo, state, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body += "\n\n## Root cause\nHuman investigation notes stay here."
+	issue := IssueSnapshot{Number: 12, State: "open", AuthorLogin: "watcher[bot]", Title: "Maintainer title", Body: body, Labels: []string{ManagedLabel, FailingLabel}, Comments: []CommentSnapshot{{ID: 1, AuthorLogin: "watcher[bot]", Body: failureComment(first).Body}}}
+
+	next := testAttempt(2, "failure", "2026-11-28T11:00:00Z")
+	change, err := ReconcileEvent(repo, "watcher[bot]", next, []IssueSnapshot{issue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(change.Body, "## Root cause\nHuman investigation notes stay here.") {
+		t.Fatalf("maintainer content was not preserved: %q", change.Body)
+	}
+	if change.Title != issue.Title {
+		t.Fatalf("maintainer title = %q, got %q", issue.Title, change.Title)
+	}
+}
+
+func TestReconcileEventSkipsMultipleOpenIncidents(t *testing.T) {
+	repo := RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}
+	failure := testAttempt(1, "failure", "2026-11-28T10:00:00Z")
+	state := IncidentState{WorkflowID: 7, WorkflowName: "CI", Status: StatusFailing, FirstFailure: failure, Latest: failure, LatestFailure: failure}
+	body, err := RenderBodyChecked(repo, state, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := IssueSnapshot{Number: 12, State: "open", AuthorLogin: "watcher[bot]", Title: incidentTitle("CI"), Body: body}
+	second := first
+	second.Number = 13
+
+	change, err := ReconcileEvent(repo, "watcher[bot]", testAttempt(2, "failure", "2026-11-28T11:00:00Z"), []IssueSnapshot{first, second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if change.Action != ActionNoop || change.Diagnostic == "" {
+		t.Fatalf("multiple open incidents were not skipped with a diagnostic: %#v", change)
+	}
+}
+
+func testAttempt(runID int64, conclusion, startedAt string) RunAttempt {
+	started, _ := time.Parse(time.RFC3339, startedAt)
+	attempt := RunAttempt{
+		WorkflowID: 7, WorkflowName: "CI", RunID: runID, RunNumber: int(runID), Attempt: 1,
+		Event: "push", HeadBranch: "main", Conclusion: conclusion, HeadSHA: strings.Repeat("a", 40),
+		HTMLURL:   "https://github.com/orang-gaboets/octostate/actions/runs/" + strconv.FormatInt(runID, 10),
+		StartedAt: started, CompletedAt: started.Add(time.Minute), JobDataAvailable: true,
+	}
+	if IsFailureConclusion(conclusion) {
+		attempt.FailedJobs = []string{"test"}
+	}
+	return attempt
+}
