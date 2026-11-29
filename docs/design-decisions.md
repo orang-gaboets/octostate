@@ -250,11 +250,14 @@ separate guard rejects caller-supplied plan actions that target unknown-origin
 memberships regardless of the flag.
 
 The shipped example of explicit uncertainty is team membership origin (direct,
-inherited, or unknown; [#371](https://github.com/orang-gaboets/octostate/issues/371), [#372](https://github.com/orang-gaboets/octostate/issues/372), and PR #373). Unknown
-origin is reported separately as unresolved, generates no membership actions,
-and is not materialized as desired membership by `bootstrap` or `adopt`. This
-avoids treating absence of evidence as confirmed direct membership. Not every
-resource implements this policy yet.
+inherited, or unknown; [#371](https://github.com/orang-gaboets/octostate/issues/371), [#372](https://github.com/orang-gaboets/octostate/issues/372), and PR #373). Planning
+and offline diff report unknown-origin memberships as unresolved and generate
+no membership actions for those rows. Bootstrap and adopt fail validation when
+unknown-origin memberships are encountered, before printing or writing
+generated YAML. Inherited memberships are not materialized as explicit direct
+memberships. This avoids treating absence of evidence as confirmed direct
+membership. This example does not imply every resource has the same uncertainty
+model.
 
 **Benefits.**
 - An omission in the desired state does not trigger unsupported destructive
