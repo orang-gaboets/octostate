@@ -114,6 +114,33 @@ func TestListManagedIssuesIgnoresUnrelatedAppAuthoredIssue(t *testing.T) {
 	}
 }
 
+func TestListManagedIssuesDoesNotFetchCommentsForClosedIncidents(t *testing.T) {
+	t.Parallel()
+
+	commentReads := 0
+	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		if strings.HasSuffix(r.URL.Path, "/issues/12/comments") {
+			commentReads++
+			return testResponse(r, http.StatusOK, `[]`)
+		}
+		if r.URL.Path == "/repos/orang-gaboets/octostate/issues" {
+			return testResponse(r, http.StatusOK, `[{"number":12,"state":"closed","closed_at":"2026-11-28T12:00:00Z","title":"old incident","body":"<!-- actions-watcher:v1 repo_id=42 workflow_id=7 workflow_name=\"CI\" -->","user":{"login":"`+expectedAppSlug+`[bot]"}}]`)
+		}
+		return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+	})
+	api := &watcherClient{
+		client: client, repo: watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"},
+		appLogin: expectedAppSlug + "[bot]",
+	}
+	issues, err := api.listManagedIssues(context.Background(), 7, "CI")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(issues) != 1 || issues[0].State != "closed" || commentReads != 0 {
+		t.Fatalf("issues=%#v comment reads=%d, want one closed incident without reading comments", issues, commentReads)
+	}
+}
+
 func TestVerifyInstallationTokenRepositoryScopeRejectsAdditionalRepositories(t *testing.T) {
 	t.Parallel()
 

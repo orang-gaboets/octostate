@@ -204,7 +204,7 @@ func (c *watcherClient) listManagedIssues(ctx context.Context, workflowID int64,
 			if id != workflowID || name != workflowName {
 				continue
 			}
-			snapshot, err := c.issueSnapshot(ctx, issue)
+			snapshot, err := c.issueSnapshot(ctx, issue, issue.GetState() == "open")
 			if err != nil {
 				return nil, fmt.Errorf("read watcher issue #%d: %w", issue.GetNumber(), err)
 			}
@@ -220,28 +220,30 @@ func (c *watcherClient) listManagedIssues(ctx context.Context, workflowID int64,
 	return result, nil
 }
 
-func (c *watcherClient) issueSnapshot(ctx context.Context, issue *gh.Issue) (watcher.IssueSnapshot, error) {
+func (c *watcherClient) issueSnapshot(ctx context.Context, issue *gh.Issue, includeComments bool) (watcher.IssueSnapshot, error) {
 	var comments []watcher.CommentSnapshot
-	for page := 1; ; {
-		listed, resp, err := c.client.Issues.ListComments(ctx, c.repo.Owner, c.repo.Name, issue.GetNumber(), &gh.IssueListCommentsOptions{ListOptions: gh.ListOptions{PerPage: apiPageSize, Page: page}})
-		if err != nil {
-			return watcher.IssueSnapshot{}, err
-		}
-		for _, comment := range listed {
-			if comment == nil {
-				continue
+	if includeComments {
+		for page := 1; ; {
+			listed, resp, err := c.client.Issues.ListComments(ctx, c.repo.Owner, c.repo.Name, issue.GetNumber(), &gh.IssueListCommentsOptions{ListOptions: gh.ListOptions{PerPage: apiPageSize, Page: page}})
+			if err != nil {
+				return watcher.IssueSnapshot{}, err
 			}
-			author := ""
-			if comment.User != nil {
-				author = comment.User.GetLogin()
+			for _, comment := range listed {
+				if comment == nil {
+					continue
+				}
+				author := ""
+				if comment.User != nil {
+					author = comment.User.GetLogin()
+				}
+				comments = append(comments, watcher.CommentSnapshot{ID: comment.GetID(), AuthorLogin: author, Body: comment.GetBody()})
 			}
-			comments = append(comments, watcher.CommentSnapshot{ID: comment.GetID(), AuthorLogin: author, Body: comment.GetBody()})
+			next, done := nextPage(resp, len(listed), page)
+			if done {
+				break
+			}
+			page = next
 		}
-		next, done := nextPage(resp, len(listed), page)
-		if done {
-			break
-		}
-		page = next
 	}
 	labels := make([]string, 0, len(issue.Labels))
 	for _, label := range issue.Labels {
@@ -269,7 +271,7 @@ func (c *watcherClient) getIssueSnapshot(ctx context.Context, number int) (watch
 	if issue == nil || issue.IsPullRequest() {
 		return watcher.IssueSnapshot{}, fmt.Errorf("issue #%d is missing or is a pull request", number)
 	}
-	return c.issueSnapshot(ctx, issue)
+	return c.issueSnapshot(ctx, issue, issue.GetState() == "open")
 }
 
 func (c *watcherClient) ensureLabels(ctx context.Context, change watcher.IssueChange) error {
