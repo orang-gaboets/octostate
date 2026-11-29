@@ -51,11 +51,11 @@ jobs:
           DISPATCH_REF: ${{ github.ref }}
         run: |
           set -euo pipefail
+          [[ "${DISPATCH_REF}" == 'refs/heads/main' ]] || {
+            echo 'workflow_dispatch can only run from main' >&2
+            exit 1
+          }
           if [[ "${VERIFY_GIT_AUTH}" == 'true' ]]; then
-            [[ "${DISPATCH_REF}" == 'refs/heads/main' ]] || {
-              echo 'verify_git_auth can only run from main' >&2
-              exit 1
-            }
             [[ -z "${RETRY_TAG}" && -z "${RETRY_COMMIT}" ]] || {
               echo 'verify_git_auth cannot be combined with release retry inputs' >&2
               exit 1

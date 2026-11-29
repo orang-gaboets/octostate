@@ -84,7 +84,7 @@ the retry fails before building, and recovering that release needs a
 maintainer decision. For example:
 
 ```bash
-gh workflow run release-please.yml \
+gh workflow run release-please.yml --ref main \
   -f release_tag=v1.2.3 \
   -f release_commit=<tagged-commit-sha>
 ```

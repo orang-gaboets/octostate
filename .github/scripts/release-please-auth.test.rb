@@ -710,6 +710,28 @@ class ReleasePleaseAuthTest < Minitest::Test
     assert_includes result.fetch(:stderr), "did not return refs/heads/main"
   end
 
+  def test_dispatch_rejects_non_main_ref_for_ordinary_runs_and_retries
+    cases = {
+      "ordinary dispatch" => {},
+      "retry dispatch" => { "RETRY_TAG" => TAG, "RETRY_COMMIT" => COMMIT }
+    }
+    ["refs/heads/feature/test", "refs/tags/#{TAG}"].each do |ref|
+      cases.each do |label, inputs|
+        result = run_step("Validate retry inputs", inputs.merge("DISPATCH_REF" => ref))
+        refute_predicate result.fetch(:status), :success?, "#{label} from #{ref}"
+        assert_includes result.fetch(:stderr), "workflow_dispatch can only run from main"
+      end
+    end
+
+    main_retry = run_step("Validate retry inputs", { "RETRY_TAG" => TAG, "RETRY_COMMIT" => COMMIT })
+    assert_predicate main_retry.fetch(:status), :success?, main_retry.fetch(:stderr)
+  end
+
+  def test_dispatch_ref_check_precedes_app_token_generation
+    steps = @workflow.fetch("jobs").fetch("release-please").fetch("steps").map { |step| step["name"] }
+    assert_operator steps.index("Validate retry inputs"), :<, steps.index("Generate GitHub App token")
+  end
+
   def test_retry_inputs_must_be_supplied_together
     tag_without_commit = run_step(
       "Validate retry inputs",
