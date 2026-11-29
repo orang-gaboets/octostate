@@ -72,8 +72,17 @@ no transaction spanning incident discovery, comments, labels, and body edits.
 Concurrent event handlers can still race, including creating duplicate issues
 or allowing an older status update to land last. The implementation does not
 claim exactly-once processing. If an API write has an ambiguous result, the
-watcher reads back the issue and stops if it cannot verify the result; a later
-eligible event may retry the work.
+watcher reads back the issue and stops if it cannot verify the result. A later
+event can retry a missing first-failure comment because that attempt is stored
+in the incident body; evidence for another attempt can remain missing unless
+that attempt's event is replayed.
+
+When no incident is open, successful events do not persist a workflow cursor.
+A delayed failure newer than the last closed incident's latest attempt can
+therefore create an incident even if a newer success has already completed.
+Without a history lookup or checkpoint, the watcher cannot detect that stale
+ordering; the incident may remain marked failing until another eligible success
+is delivered.
 
 A manual closure can also race with the final API write: the watcher rechecks
 that the issue is open first, but GitHub does not offer a conditional comment
