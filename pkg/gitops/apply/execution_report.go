@@ -49,8 +49,9 @@ const (
 )
 
 // ActionOutcome reports a safe summary of one action in the current execution
-// plan. ResourceID is formatted for safe diagnostics and redacts email invite
-// identifiers. Messages and field values are deliberately excluded.
+// plan. ResourceID is included only when it matches a resource in the desired
+// or actual state and is formatted for safe diagnostics; email invite IDs are
+// redacted. Messages and field values are deliberately excluded.
 type ActionOutcome struct {
 	PlanIndex      int                           `json:"plan_index"`
 	ResourceID     string                        `json:"resource_id"`
@@ -109,7 +110,7 @@ type executionTracker struct {
 	current  int
 }
 
-func newExecutionTracker(actions []gitopsplan.Action) *executionTracker {
+func newExecutionTracker(actions []gitopsplan.Action, trustedIDs trustedActionResourceIDs) *executionTracker {
 	tracker := &executionTracker{
 		outcomes: make([]ActionOutcome, len(actions)),
 		current:  -1,
@@ -121,7 +122,7 @@ func newExecutionTracker(actions []gitopsplan.Action) *executionTracker {
 		}
 		tracker.outcomes[index] = ActionOutcome{
 			PlanIndex:      index,
-			ResourceID:     safeActionResourceID(action.ResourceType, action.Operation, action.ResourceID),
+			ResourceID:     safeActionResourceID(action.ResourceType, action.Operation, action.ResourceID, trustedIDs),
 			ResourceType:   safeResourceType(action.ResourceType),
 			Operation:      safeActionOperation(action.Operation),
 			Status:         status,

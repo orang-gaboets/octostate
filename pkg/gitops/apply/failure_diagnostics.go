@@ -10,7 +10,10 @@ import (
 
 	gh "github.com/google/go-github/v88/github"
 	githubpkg "github.com/orang-gaboets/octostate/pkg/github"
+	"github.com/orang-gaboets/octostate/pkg/gitops/config"
+	"github.com/orang-gaboets/octostate/pkg/gitops/internal/resourceid"
 	gitopsplan "github.com/orang-gaboets/octostate/pkg/gitops/plan"
+	"github.com/orang-gaboets/octostate/pkg/gitops/state"
 )
 
 // ExecutionFailureCause is a safe, stable classification of an apply failure.
@@ -121,12 +124,74 @@ func safeExecutionFailurePhase(phase ExecutionFailurePhase) ExecutionFailurePhas
 	}
 }
 
-func safeActionResourceID(resourceType gitopsplan.ActionResourceType, operation gitopsplan.ActionOperation, resourceID string) string {
+type trustedActionResourceIDs map[gitopsplan.ActionResourceType]map[string]struct{}
+
+func knownExecutionResourceIDs(desired config.OrganizationConfig, actual *state.OrganizationState) trustedActionResourceIDs {
+	ids := trustedActionResourceIDs{}
+	for _, repository := range desired.Repositories {
+		ids.add(gitopsplan.ActionResourceTypeRepository, repositoryResourceID(repository.Owner, repository.Name))
+	}
+	for _, member := range desired.Members {
+		ids.add(gitopsplan.ActionResourceTypeOrganizationMember, organizationMemberResourceID(member.Username))
+	}
+	for _, team := range desired.Teams {
+		ids.add(gitopsplan.ActionResourceTypeTeam, teamResourceID(team.Slug))
+		for _, member := range team.Members {
+			ids.add(gitopsplan.ActionResourceTypeTeamMember, teamMemberResourceID(team.Slug, member.Username))
+		}
+		for _, repository := range team.Repositories {
+			ids.add(gitopsplan.ActionResourceTypeTeamRepositoryPermission, teamRepoPermissionResourceID(team.Slug, repository.Owner, repository.Name))
+		}
+	}
+	for _, invite := range desired.Invites {
+		if id, err := desiredInviteResourceID(invite); err == nil {
+			ids.add(gitopsplan.ActionResourceTypeInvite, id)
+		}
+	}
+
+	if actual == nil {
+		return ids
+	}
+	for _, repository := range actual.Repositories {
+		ids.add(gitopsplan.ActionResourceTypeRepository, repositoryResourceID(repository.Owner, repository.Name))
+	}
+	for _, member := range actual.Members {
+		ids.add(gitopsplan.ActionResourceTypeOrganizationMember, organizationMemberResourceID(member.Username))
+	}
+	for _, invitation := range actual.PendingInvitations {
+		ids.add(gitopsplan.ActionResourceTypeInvite, resourceid.PendingInvitationID(invitation))
+	}
+	for _, team := range actual.Teams {
+		ids.add(gitopsplan.ActionResourceTypeTeam, teamResourceID(team.Slug))
+	}
+	for _, member := range actual.TeamMembers {
+		ids.add(gitopsplan.ActionResourceTypeTeamMember, teamMemberResourceID(member.TeamSlug, member.Username))
+	}
+	for _, permission := range actual.TeamRepositoryPermissions {
+		ids.add(gitopsplan.ActionResourceTypeTeamRepositoryPermission, teamRepoPermissionResourceID(permission.TeamSlug, permission.Owner, permission.Name))
+	}
+	return ids
+}
+
+func (ids trustedActionResourceIDs) add(resourceType gitopsplan.ActionResourceType, resourceID string) {
+	if resourceID == "" {
+		return
+	}
+	if ids[resourceType] == nil {
+		ids[resourceType] = map[string]struct{}{}
+	}
+	ids[resourceType][resourceID] = struct{}{}
+}
+
+func safeActionResourceID(resourceType gitopsplan.ActionResourceType, operation gitopsplan.ActionOperation, resourceID string, trustedIDs trustedActionResourceIDs) string {
 	const emailPrefix = "email:"
 	if len(resourceID) >= len(emailPrefix) && strings.EqualFold(resourceID[:len(emailPrefix)], emailPrefix) {
 		return "email:<redacted>"
 	}
 	if safeResourceType(resourceType) == "unknown" || safeActionOperation(operation) == "unknown" {
+		return ""
+	}
+	if _, ok := trustedIDs[resourceType][resourceID]; !ok {
 		return ""
 	}
 

@@ -128,6 +128,17 @@ func TestExecutionErrorReportReturnsDeepCopy(t *testing.T) {
 }
 
 func TestSafeActionResourceIDRedactsSensitiveIDsAndEscapesControls(t *testing.T) {
+	trustedIDs := trustedActionResourceIDs{
+		gitopsplan.ActionResourceTypeRepository: {"org/repo": {}},
+		gitopsplan.ActionResourceTypeTeam: {
+			"platform":         {},
+			"team\n\t\"\\\x01": {},
+		},
+		gitopsplan.ActionResourceTypeInvite: {
+			"username:octocat": {},
+			"user_id:42":       {},
+		},
+	}
 	tests := []struct {
 		name       string
 		resource   gitopsplan.ActionResourceType
@@ -188,7 +199,7 @@ func TestSafeActionResourceIDRedactsSensitiveIDsAndEscapesControls(t *testing.T)
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := safeActionResourceID(test.resource, test.operation, test.resourceID); got != test.want {
+			if got := safeActionResourceID(test.resource, test.operation, test.resourceID, trustedIDs); got != test.want {
 				t.Errorf("safeActionResourceID(%q) = %q, want %q", test.resourceID, got, test.want)
 			}
 		})
@@ -212,7 +223,7 @@ func TestExecutionTrackerOmitsResourceIDsForUnknownActionCategories(t *testing.T
 			Operation:    gitopsplan.ActionOperationCreate,
 			ResourceID:   "email:hidden@example.com",
 		},
-	})
+	}, nil)
 
 	want := []string{"", "", "email:<redacted>"}
 	for index, resourceID := range want {
@@ -234,7 +245,7 @@ func TestExecutionReportJSONContainsEscapedResourceIDs(t *testing.T) {
 		Operation:    gitopsplan.ActionOperationCreate,
 		ResourceID:   "platform\nsecret\t",
 		Executable:   true,
-	}})
+	}}, trustedActionResourceIDs{gitopsplan.ActionResourceTypeTeam: {"platform\nsecret\t": {}}})
 	report := tracker.report(0)
 	encoded, err := json.Marshal(report)
 	if err != nil {
@@ -249,6 +260,53 @@ func TestExecutionReportJSONContainsEscapedResourceIDs(t *testing.T) {
 	}
 	if got, want := decoded.ActionOutcomes[0].ResourceID, "platform\\nsecret\\t"; got != want {
 		t.Errorf("decoded safe resource ID = %q, want %q", got, want)
+	}
+}
+
+func TestKnownExecutionResourceIDsIncludeDesiredAndActualState(t *testing.T) {
+	desired := config.OrganizationConfig{
+		Repositories: []config.RepositorySpec{{Owner: "org-a", Name: "app"}},
+		Members:      []config.OrganizationMemberSpec{{Username: "alice"}},
+		Invites:      []config.InviteSpec{{UserID: config.OptionalInt64{Present: true, Value: 42}}},
+		Teams: []config.TeamSpec{{
+			Slug:         "platform",
+			Members:      []config.TeamMemberSpec{{Username: "alice"}},
+			Repositories: []config.TeamRepositorySpec{{Owner: "org-a", Name: "app"}},
+		}},
+	}
+	actual := &state.OrganizationState{
+		Repositories:       []state.Repository{{Owner: "org-a", Name: "legacy-repo"}},
+		Members:            []state.OrganizationMember{{Username: "bob"}},
+		PendingInvitations: []state.PendingInvitation{{ID: 84}},
+		Teams:              []state.Team{{Slug: "legacy-team"}},
+		TeamMembers:        []state.TeamMember{{TeamSlug: "legacy-team", Username: "bob"}},
+		TeamRepositoryPermissions: []state.TeamRepositoryPermission{{
+			TeamSlug: "legacy-team", Owner: "org-a", Name: "legacy-repo",
+		}},
+	}
+
+	trustedIDs := knownExecutionResourceIDs(desired, actual)
+	tests := []struct {
+		resourceType gitopsplan.ActionResourceType
+		resourceID   string
+	}{
+		{gitopsplan.ActionResourceTypeRepository, "org-a/app"},
+		{gitopsplan.ActionResourceTypeRepository, "org-a/legacy-repo"},
+		{gitopsplan.ActionResourceTypeOrganizationMember, "alice"},
+		{gitopsplan.ActionResourceTypeOrganizationMember, "bob"},
+		{gitopsplan.ActionResourceTypeInvite, "user_id:42"},
+		{gitopsplan.ActionResourceTypeInvite, "invitation:84"},
+		{gitopsplan.ActionResourceTypeTeam, "platform"},
+		{gitopsplan.ActionResourceTypeTeam, "legacy-team"},
+		{gitopsplan.ActionResourceTypeTeamMember, "platform/alice"},
+		{gitopsplan.ActionResourceTypeTeamMember, "legacy-team/bob"},
+		{gitopsplan.ActionResourceTypeTeamRepositoryPermission, "platform/org-a/app"},
+		{gitopsplan.ActionResourceTypeTeamRepositoryPermission, "legacy-team/org-a/legacy-repo"},
+	}
+	for _, test := range tests {
+		if got := safeActionResourceID(test.resourceType, gitopsplan.ActionOperationCreate, test.resourceID, trustedIDs); got != test.resourceID {
+			t.Errorf("safeActionResourceID(%s, %q) = %q, want unchanged ID", test.resourceType, test.resourceID, got)
+		}
 	}
 }
 
@@ -309,7 +367,7 @@ func TestExecutionErrorErrorFormatsSafeActionAndBatchContext(t *testing.T) {
 				{},
 				{
 					PlanIndex:    3,
-					ResourceID:   safeActionResourceID(gitopsplan.ActionResourceTypeTeam, gitopsplan.ActionOperationCreate, "team\nname"),
+					ResourceID:   safeActionResourceID(gitopsplan.ActionResourceTypeTeam, gitopsplan.ActionOperationCreate, "team\nname", trustedActionResourceIDs{gitopsplan.ActionResourceTypeTeam: {"team\nname": {}}}),
 					ResourceType: gitopsplan.ActionResourceTypeTeam,
 					Operation:    gitopsplan.ActionOperationCreate,
 				},
@@ -389,7 +447,7 @@ func TestExecuteForbiddenMutationRemainsOutcomeUnknown(t *testing.T) {
 }
 
 func TestTrackedServicesRecordEveryCurrentMutationMethod(t *testing.T) {
-	tracker := newExecutionTracker([]gitopsplan.Action{{Executable: true}})
+	tracker := newExecutionTracker([]gitopsplan.Action{{Executable: true}}, nil)
 	tracker.beginAction(0)
 	ctx := context.Background()
 
@@ -444,6 +502,44 @@ func TestTrackedServicesRecordEveryCurrentMutationMethod(t *testing.T) {
 	if got := tracker.outcomes[0].ConfirmedSteps; !reflect.DeepEqual(got, want) {
 		t.Fatalf("confirmed mutation steps = %#v, want %#v", got, want)
 	}
+}
+
+func TestExecuteFailureOmitsCallerSuppliedResourceIDsOutsideValidatedInputs(t *testing.T) {
+	desired := config.OrganizationConfig{Organization: "org-a"}
+	actual := &state.OrganizationState{Organization: "org-a"}
+	plan := &gitopsplan.Report{Organization: "org-a", Actions: []gitopsplan.Action{
+		{ResourceType: gitopsplan.ActionResourceTypeOrganizationMember, Operation: gitopsplan.ActionOperationCreate, ResourceID: "ghp_sensitive", Executable: true},
+		{ResourceType: gitopsplan.ActionResourceTypeTeam, Operation: gitopsplan.ActionOperationDelete, ResourceID: "private@example.com", Executable: false},
+		{ResourceType: gitopsplan.ActionResourceTypeInvite, Operation: gitopsplan.ActionOperationCreate, ResourceID: "private@example.com", Executable: true},
+	}}
+
+	result, err := Execute(context.Background(), testApplyOptions(
+		desired,
+		actual,
+		plan,
+		withOrganizationService(&testOrganizationService{}),
+		withRepoService(&testRepoService{}),
+		withTeamService(&testTeamService{}),
+		withUserService(&testUserService{}),
+	))
+	if !errors.Is(err, githubpkg.ErrNotFound) {
+		t.Fatalf("Execute error = %v, want desired member not found", err)
+	}
+	if result == nil {
+		t.Fatal("Execute returned no partial result")
+	}
+
+	report := executionReportFromError(t, err)
+	for index, outcome := range report.ActionOutcomes {
+		if outcome.ResourceID != "" {
+			t.Errorf("action %d exposed untrusted resource ID %q", index, outcome.ResourceID)
+		}
+	}
+	encoded, marshalErr := json.Marshal(report)
+	if marshalErr != nil {
+		t.Fatalf("marshal report: %v", marshalErr)
+	}
+	assertSafeText(t, err.Error(), string(encoded), "ghp_sensitive", "private@example.com")
 }
 
 func TestApplyServiceMutationMethodsAreExplicitlyClassified(t *testing.T) {

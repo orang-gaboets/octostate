@@ -429,11 +429,14 @@ command writes a `status: "failure"` JSON envelope to stdout and exits with
 code `1`. Its data contains only `desired_config_identity`, `organization`,
 `plan_summary`, and `execution_report`; it omits action messages, field
 values, unresolved member identities, and raw GitHub error details. Each
-execution report action outcome includes a safely formatted `resource_id`:
-email invitation IDs are shown as `email:<redacted>`, control characters are
-escaped, and IDs are omitted when the resource type or operation is unknown.
-Other action IDs, including usernames and numeric invitation user IDs, remain
-visible to correlate partial execution with the current plan.
+execution report action outcome includes a safely formatted `resource_id`
+only when it matches an identifier derived from the validated desired config
+or the actual state supplied to that invocation, for the same resource type.
+IDs are omitted when they do not match or when the resource type or operation
+is unknown. Email invitation IDs are shown as `email:<redacted>` and control
+characters are escaped. Other recognized IDs, including usernames and numeric
+invitation user IDs, remain visible to correlate partial execution with the
+current plan.
 
 `execution_report.failure_cause` contains one stable, safe category:
 `unauthorized`, `forbidden`, `not_found`, `validation_failed`,

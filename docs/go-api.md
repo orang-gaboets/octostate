@@ -260,14 +260,17 @@ group of team creates is blocked by unresolved parent dependencies.
 Unsupported caller-supplied resource types and operations appear as `unknown`
 in redacted failure reports and partial results; this is a reporting
 placeholder, not a supported planner action category.
-Each outcome includes a safely formatted `ResourceID` when its resource type
-and operation are recognized. Email invitation IDs are redacted as
-`email:<redacted>`, control characters are escaped, and IDs are omitted for
-unknown categories. Usernames and numeric invitation user IDs remain visible
-for correlation with the current plan. `FailureCause` contains one of
-`unauthorized`, `forbidden`, `not_found`, `validation_failed`, `rate_limited`,
-`canceled`, `deadline_exceeded`, `network`, or `other`; this safe classification
-does not change the conservative mutation outcome statuses.
+Each outcome includes a safely formatted `ResourceID` only when it matches an
+identifier derived from the validated desired configuration or actual state
+supplied to that invocation, for the same resource type. IDs are omitted when
+they do not match or when the resource type or operation is unknown. Email
+invitation IDs are redacted as `email:<redacted>` and control characters are
+escaped. Other recognized IDs, including usernames and numeric invitation
+user IDs, remain visible for correlation with the current plan.
+`FailureCause` contains one of `unauthorized`, `forbidden`, `not_found`,
+`validation_failed`, `rate_limited`, `canceled`, `deadline_exceeded`, `network`,
+or `other`; this safe classification does not change the conservative mutation
+outcome statuses.
 `ConfirmedSteps` lists mutation calls that returned successfully;
 `UncertainStep` identifies a mutation call that returned an error. The report
 omits action messages, field values, and error text. The partial `Result` also

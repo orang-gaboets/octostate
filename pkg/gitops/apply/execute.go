@@ -136,7 +136,7 @@ func Execute(ctx context.Context, opt Options) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	executor.tracker = newExecutionTracker(opt.Plan.Actions)
+	executor.tracker = newExecutionTracker(opt.Plan.Actions, knownExecutionResourceIDs(opt.Desired, opt.Actual))
 	executor.organizationService = &trackedOrganizationService{Service: executor.organizationService, tracker: executor.tracker}
 	executor.repositoryService = &trackedRepositoryService{Service: executor.repositoryService, tracker: executor.tracker}
 	executor.teamService = &trackedTeamService{Service: executor.teamService, tracker: executor.tracker}
