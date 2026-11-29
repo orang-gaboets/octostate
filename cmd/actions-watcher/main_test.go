@@ -148,6 +148,48 @@ func TestListManagedIssuesRejectsManagedIssueWithMalformedIdentity(t *testing.T)
 	if _, err := api.listManagedIssues(context.Background(), 7, "CI"); err == nil {
 		t.Fatal("App-authored managed issue with a malformed identity marker was ignored")
 	}
+	if _, err := api.listManagedIssues(context.Background(), 8, "CodeQL Security"); err == nil {
+		t.Fatal("managed issue without a workflow ID was not failed closed")
+	}
+}
+
+func TestListManagedIssuesIgnoresMalformedIdentityForDifferentWorkflow(t *testing.T) {
+	t.Parallel()
+
+	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		if r.URL.Path != "/repos/orang-gaboets/octostate/issues" || r.Method != http.MethodGet {
+			return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+		}
+		return testResponse(r, http.StatusOK, `[{"number":12,"state":"open","title":"incident","body":"<!-- actions-watcher:v1 repo_id=42 workflow_id=7 workflow_name=CI -->","labels":[{"name":"actions-watcher"}],"user":{"login":"`+expectedAppSlug+`[bot]"}}]`)
+	})
+	api := &watcherClient{
+		client: client, repo: watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"},
+		appLogin: expectedAppSlug + "[bot]",
+	}
+	if issues, err := api.listManagedIssues(context.Background(), 8, "CodeQL Security"); err != nil || len(issues) != 0 {
+		t.Fatalf("malformed CI issue blocked another workflow: issues=%#v err=%v", issues, err)
+	}
+	if _, err := api.listManagedIssues(context.Background(), 7, "CI"); err == nil {
+		t.Fatal("malformed CI issue was ignored by its workflow")
+	}
+}
+
+func TestListManagedIssuesRejectsAmbiguousWorkflowIdentity(t *testing.T) {
+	t.Parallel()
+
+	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		if r.URL.Path != "/repos/orang-gaboets/octostate/issues" || r.Method != http.MethodGet {
+			return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+		}
+		return testResponse(r, http.StatusOK, `[{"number":12,"state":"open","title":"incident","body":"<!-- actions-watcher:v1 repo_id=42 workflow_id=7 workflow_id=8 workflow_name=CI -->","labels":[{"name":"actions-watcher"}],"user":{"login":"`+expectedAppSlug+`[bot]"}}]`)
+	})
+	api := &watcherClient{
+		client: client, repo: watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"},
+		appLogin: expectedAppSlug + "[bot]",
+	}
+	if _, err := api.listManagedIssues(context.Background(), 8, "CodeQL Security"); err == nil {
+		t.Fatal("managed issue with conflicting workflow IDs was ignored")
+	}
 }
 
 func TestListManagedIssuesRejectsPartiallyMatchingWatcherIdentity(t *testing.T) {

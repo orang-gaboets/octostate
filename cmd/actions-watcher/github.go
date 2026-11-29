@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -204,7 +205,11 @@ func (c *watcherClient) listManagedIssues(ctx context.Context, workflowID int64,
 			}
 			id, name, identityErr := watcher.ParseIdentity(c.repo, issue.GetBody())
 			if identityErr != nil {
-				if managedLabel || strings.Contains(issue.GetBody(), fmt.Sprintf("workflow_id=%d ", workflowID)) {
+				idHint, hasIDHint := workflowIDHint(c.repo, issue.GetBody())
+				matchesWorkflow := hasIDHint && idHint == workflowID
+				unidentifiedManagedIssue := managedLabel && !hasIDHint
+				unlabeledIssueMentionsWorkflow := !managedLabel && strings.Contains(issue.GetBody(), fmt.Sprintf("workflow_id=%d ", workflowID))
+				if matchesWorkflow || unidentifiedManagedIssue || unlabeledIssueMentionsWorkflow {
 					return nil, fmt.Errorf("issue #%d authored by the App has an invalid watcher identity: %w", issue.GetNumber(), identityErr)
 				}
 				continue
@@ -229,6 +234,43 @@ func (c *watcherClient) listManagedIssues(ctx context.Context, workflowID int64,
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Number < result[j].Number })
 	return result, nil
+}
+
+// workflowIDHint attributes a damaged marker without treating it as valid.
+func workflowIDHint(repo watcher.RepositoryIdentity, body string) (int64, bool) {
+	var marker string
+	for _, line := range strings.Split(body, "\n") {
+		if !strings.HasPrefix(line, "<!-- actions-watcher:v1 ") {
+			continue
+		}
+		if marker != "" {
+			return 0, false
+		}
+		marker = line
+	}
+	if marker == "" {
+		return 0, false
+	}
+	identity := strings.TrimSuffix(strings.TrimPrefix(marker, "<!-- actions-watcher:v1 "), " -->")
+	if strings.Count(identity, "workflow_id=") != 1 {
+		return 0, false
+	}
+	repoField, rest, ok := strings.Cut(identity, " ")
+	if !ok || !strings.HasPrefix(repoField, "repo_id=") {
+		return 0, false
+	}
+	repoID, err := strconv.ParseInt(strings.TrimPrefix(repoField, "repo_id="), 10, 64)
+	if err != nil || repoID != repo.ID {
+		return 0, false
+	}
+	workflowField, _, _ := strings.Cut(rest, " ")
+	if strings.HasPrefix(workflowField, "workflow_id=") {
+		workflowID, err := strconv.ParseInt(strings.TrimPrefix(workflowField, "workflow_id="), 10, 64)
+		if err == nil && workflowID > 0 {
+			return workflowID, true
+		}
+	}
+	return 0, false
 }
 
 func (c *watcherClient) issueSnapshot(ctx context.Context, issue *gh.Issue, includeComments bool) (watcher.IssueSnapshot, error) {
