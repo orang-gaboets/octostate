@@ -222,8 +222,15 @@ func updateOpenIssue(repo RepositoryIdentity, appLogin string, attempt RunAttemp
 	if err != nil {
 		return IssueChange{}, fmt.Errorf("read failure comments on issue #%d: %w", issue.Number, err)
 	}
+	if attemptKey(state.FirstFailure) != attemptKey(attempt) && !knownFailures[failureMarker(state.FirstFailure)] {
+		change.Comments = append(change.Comments, failureComment(state.FirstFailure))
+		knownFailures[failureMarker(state.FirstFailure)] = true
+	}
 	if skip, diagnostic := appendFailureEvidence(&change, attempt, state, knownFailures); skip {
 		change.Diagnostic = diagnostic
+		if len(change.Comments) > 0 {
+			change.Action = ActionUpdate
+		}
 		return change, nil
 	}
 

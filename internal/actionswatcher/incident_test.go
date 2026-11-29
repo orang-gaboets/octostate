@@ -34,6 +34,39 @@ func TestReconcileEventRecordsLateFailureWithoutRegressingStatus(t *testing.T) {
 	}
 }
 
+func TestReconcileEventRetriesMissingFirstFailureEvidence(t *testing.T) {
+	repo := RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}
+	first := testAttempt(1, "failure", "2026-11-28T10:00:00Z")
+	latest := testAttempt(2, "success", "2026-11-28T11:00:00Z")
+	state := IncidentState{WorkflowID: 7, WorkflowName: "CI", Status: StatusRecovered, FirstFailure: first, Latest: latest, LatestFailure: first}
+	body, err := RenderBodyChecked(repo, state, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := IssueSnapshot{
+		Number: 12, State: "open", AuthorLogin: "watcher[bot]", Title: incidentTitle("CI"), Body: body,
+		Labels: []string{ManagedLabel, RecoveredLabel}, Comments: []CommentSnapshot{{ID: 1, AuthorLogin: "watcher[bot]", Body: recoveryComment(latest).Body}},
+	}
+
+	for _, tc := range []struct {
+		name    string
+		attempt RunAttempt
+	}{
+		{name: "new success", attempt: testAttempt(3, "success", "2026-11-28T12:00:00Z")},
+		{name: "older failure", attempt: testAttempt(4, "failure", "2026-11-28T09:00:00Z")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			change, err := ReconcileEvent(repo, "watcher[bot]", tc.attempt, []IssueSnapshot{issue})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if change.Action != ActionUpdate || len(change.Comments) != 1 || change.Comments[0].Marker != failureMarker(first) {
+				t.Fatalf("missing first failure evidence was not retried: %#v", change)
+			}
+		})
+	}
+}
+
 func TestMonitoredWorkflowAllowlist(t *testing.T) {
 	t.Parallel()
 
