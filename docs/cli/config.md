@@ -445,8 +445,10 @@ When multiple typed causes are joined, classification precedence is canceled,
 deadline exceeded, rate limited, unauthorized, forbidden, not found,
 validation failed, network, then other. Rate limits take precedence over
 forbidden because GitHub reports rate limits with HTTP 403. This category does
-not change action outcome statuses; an error from an entered write remains
-`outcome_unknown`, including for HTTP 4xx responses.
+not change action outcome statuses. An error from an entered mutation remains
+uncertain, including for HTTP 4xx responses: the action is `outcome_unknown`
+when no earlier mutation was confirmed, or `partially_completed` when an
+earlier mutation succeeded.
 
 The stderr diagnostic identifies the failed action using its zero-based plan
 index, operation, resource type, safely quoted resource ID, and failure cause.
