@@ -63,6 +63,8 @@ documentation.
   evidence and readiness checks.
 - [Contributor showcase](maintainers/contributors.md) — how the generated
   README contributor section is maintained.
+- [Actions Watcher](maintainers/actions-watcher.md) — event-only workflow
+  incident tracking, its GitHub App setup, and its delivery limits.
 
 ## Contributing
 

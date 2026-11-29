@@ -1,0 +1,92 @@
+# Actions Watcher
+
+Actions Watcher tracks completed runs of a fixed set of trusted workflows and
+maintains one open incident issue per workflow when event writes do not race.
+It listens only to
+`workflow_run.completed` events for the allowlisted workflows on `main`. The
+source run must itself have been triggered by `push`, `schedule`, or
+`workflow_dispatch`, and the watcher re-reads the run and attempt from GitHub
+before acting.
+
+The watcher has no scheduled sweep, historical reconciliation, checkpoint, or
+archive process. A missed or expired GitHub event can therefore leave the
+incident state stale. The watcher does not read or copy workflow logs. Failure
+comments contain the run link, attempt, commit SHA, and failed job names; job
+details are reported as unavailable if GitHub has already removed them.
+
+## Incident behavior
+
+- The first eligible failure creates an issue authored by the watcher App.
+- Each distinct failed run attempt is recorded in an App-authored issue comment.
+  The marker uses the workflow ID, run ID, and attempt number, so a rerun is a
+  distinct attempt and a redelivered event does not intentionally add the same
+  evidence twice.
+- The issue body contains the current status and ordering cursors in a managed
+  region. Text outside that region, a maintainer-edited title, and unrelated
+  labels are preserved. The watcher manages only `actions-watcher`,
+  `workflow: failing`, and `workflow: recovered` labels.
+- A newer success marks an open incident recovered; a later failure marks it
+  failing again. A successful run is only observed recovery, not proof that a
+  root cause is fixed.
+- The watcher does not intentionally reopen or edit a closed incident. A
+  failure can start a new incident only if it started after the latest closed
+  incident and is newer than that incident's latest recorded attempt. The new
+  issue links to the closed one.
+- A late failure older than the latest observed attempt cannot change status,
+  the managed status text, or labels. It is recorded as a comment only when it
+  is not older than the incident's first failure; older failures are skipped.
+- If multiple open incidents exist for one workflow, the watcher logs a
+  diagnostic and skips that workflow. Each event handles one workflow, so a
+  workflow-specific issue/state error does not prevent separate event runs for
+  other workflows. A repository-wide API or token outage can affect all runs.
+
+## Required GitHub configuration
+
+Before enabling the workflow, maintainers must provision and verify:
+
+- A GitHub App installed only on `orang-gaboets/octostate`, with `Actions:
+  read`, `Issues: write`, and `Metadata: read` repository permissions.
+- The `actions-watcher` environment, restricted to the `main` branch, with the
+  `ACTIONS_WATCHER_APP_CLIENT_ID` variable and `ACTIONS_WATCHER_PRIVATE_KEY`
+  secret.
+- These repository labels: `actions-watcher`, `workflow: failing`, and
+  `workflow: recovered`.
+
+The workflow mints an installation token scoped to this repository and the
+permissions above. Its built-in `GITHUB_TOKEN` is read-only. The program checks
+that the installation token can see exactly this repository and that the App
+slug matches `orang-gaboets-actions-watcher`. Missing labels, credentials,
+permissions, or an unconfigured environment stop the run; the workflow does
+not create or broaden them automatically.
+
+The repository code does not attest that these organization settings, App
+installation, secrets, environment protection rules, or label inventory are
+currently configured. Hosted validation and enabling the watcher require
+separate maintainer authorization.
+
+## Limits and recovery
+
+GitHub issue reads and writes are separate API operations. The watcher checks
+the issue before mutation and reads it back after a write, but GitHub provides
+no transaction spanning incident discovery, comments, labels, and body edits.
+Concurrent event handlers can still race, including creating duplicate issues
+or allowing an older status update to land last. The implementation does not
+claim exactly-once processing. If an API write has an ambiguous result, the
+watcher reads back the issue and stops if it cannot verify the result; a later
+eligible event may retry the work.
+
+A manual closure can also race with the final API write: the watcher rechecks
+that the issue is open first, but GitHub does not offer a conditional comment
+or issue edit tied to that state. A write already in flight may land after a
+maintainer closes the issue. Readback detects a closed issue, but cannot undo a
+comment or body edit that has already landed.
+
+The managed body is the persisted ordering state and is expected to remain
+App-authored. If its identity or state markers are edited into an invalid form,
+the watcher fails closed for that workflow until a maintainer repairs the
+incident. There is no external checkpoint or signed state store.
+
+When investigating a skipped or failed reconciliation, inspect the Actions
+Watcher run, the specific source workflow run and attempt, and the matching
+incident issue. Do not add a manual failure comment with an App marker; markers
+are used to deduplicate App-authored evidence.
