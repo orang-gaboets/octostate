@@ -1,0 +1,465 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	gh "github.com/google/go-github/v88/github"
+	watcher "github.com/orang-gaboets/octostate/internal/actionswatcher"
+)
+
+func TestReadTriggerEventAcceptsOnlyCompletedMonitoredAttempts(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "event.json")
+	payload := `{"action":"completed","workflow_run":{"id":51,"workflow_id":7,"run_attempt":2,"name":"CI"}}`
+	if err := os.WriteFile(path, []byte(payload), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := readTriggerEvent("workflow_run", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.RunID != 51 || got.WorkflowID != 7 || got.WorkflowName != "CI" || got.Attempt != 2 {
+		t.Fatalf("trigger = %#v", got)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		payload string
+	}{
+		{name: "in-progress", payload: `{"action":"requested","workflow_run":{"id":51,"workflow_id":7,"run_attempt":1,"name":"CI"}}`},
+		{name: "unmonitored", payload: `{"action":"completed","workflow_run":{"id":51,"workflow_id":7,"run_attempt":1,"name":"Untrusted"}}`},
+		{name: "missing attempt", payload: `{"action":"completed","workflow_run":{"id":51,"workflow_id":7,"name":"CI"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte(tc.payload), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := readTriggerEvent("workflow_run", path); err == nil {
+				t.Fatal("expected event to be rejected")
+			}
+		})
+	}
+}
+
+func TestReadConfigRequiresTrustedWorkflowContextAndExplicitToken(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "event.json")
+	if err := os.WriteFile(path, []byte(`{"action":"completed","workflow_run":{"id":51,"workflow_id":7,"run_attempt":1,"name":"CI"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{
+		"GITHUB_REPOSITORY": "orang-gaboets/octostate", "GITHUB_REPOSITORY_ID": "42",
+		"GITHUB_EVENT_NAME": "workflow_run", "GITHUB_REF": "refs/heads/main",
+		"GITHUB_EVENT_PATH": path, "GITHUB_API_URL": "https://api.github.com",
+		"ACTIONS_WATCHER_TOKEN": "installation-token", "ACTIONS_WATCHER_APP_SLUG": expectedAppSlug,
+	}
+	getenv := func(key string) string { return env[key] }
+	if _, err := readConfig(getenv); err != nil {
+		t.Fatalf("valid configuration rejected: %v", err)
+	}
+
+	for key, value := range map[string]string{
+		"GITHUB_REPOSITORY":     "untrusted/octostate",
+		"GITHUB_REF":            "refs/heads/feature",
+		"GITHUB_EVENT_NAME":     "push",
+		"ACTIONS_WATCHER_TOKEN": "",
+	} {
+		t.Run(key, func(t *testing.T) {
+			changed := make(map[string]string, len(env))
+			for name, oldValue := range env {
+				changed[name] = oldValue
+			}
+			changed[key] = value
+			if _, err := readConfig(func(name string) string { return changed[name] }); err == nil {
+				t.Fatalf("configuration with %s=%q was accepted", key, value)
+			}
+		})
+	}
+}
+
+func TestListManagedIssuesIgnoresUnrelatedAppAuthoredIssue(t *testing.T) {
+	t.Parallel()
+
+	requests := 0
+	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		requests++
+		if r.URL.Path != "/repos/orang-gaboets/octostate/issues" || r.Method != http.MethodGet {
+			return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+		}
+		return testResponse(r, http.StatusOK, `[{"number":9,"state":"open","title":"unrelated","body":"created by the App","user":{"login":"orang-gaboets-actions-watcher[bot]"}}]`)
+	})
+	api := &watcherClient{
+		client: client, repo: watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"},
+		appLogin: expectedAppSlug + "[bot]",
+	}
+
+	issues, err := api.listManagedIssues(context.Background(), 7, "CI")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(issues) != 0 || requests != 1 {
+		t.Fatalf("issues=%#v requests=%d, want no watcher issues after one list request", issues, requests)
+	}
+}
+
+func TestVerifyInstallationTokenRepositoryScopeRejectsAdditionalRepositories(t *testing.T) {
+	t.Parallel()
+
+	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		if r.URL.Path != "/installation/repositories" {
+			return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+		}
+		return testResponse(r, http.StatusOK, `{"total_count":2,"repositories":[{"id":42,"full_name":"orang-gaboets/octostate"},{"id":43,"full_name":"orang-gaboets/other"}]}`)
+	})
+	api := &watcherClient{
+		client: client, repo: watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"},
+		appLogin: expectedAppSlug + "[bot]",
+	}
+	if err := api.verifyInstallationTokenRepositoryScope(context.Background()); err == nil {
+		t.Fatal("token spanning multiple repositories was accepted")
+	}
+}
+
+func TestReadAttemptRequiresTrustedRunIdentityAndRepository(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name           string
+		workflowID     int64
+		branch         string
+		headRepository int64
+		wantEligible   bool
+		wantErr        bool
+	}{
+		{name: "trusted failure", workflowID: 7, branch: "main", headRepository: 42, wantEligible: true},
+		{name: "workflow ID mismatch", workflowID: 8, branch: "main", headRepository: 42, wantErr: true},
+		{name: "fork source", workflowID: 7, branch: "main", headRepository: 43, wantErr: true},
+		{name: "untrusted branch", workflowID: 7, branch: "feature", headRepository: 42},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			jobsRequested := false
+			client := testGitHubClient(t, func(r *http.Request) *http.Response {
+				switch r.URL.Path {
+				case "/repos/orang-gaboets/octostate/actions/runs/51/attempts/2":
+					return testResponse(r, http.StatusOK, workflowRunPayload(tc.workflowID, tc.branch, tc.headRepository))
+				case "/repos/orang-gaboets/octostate/actions/runs/51/attempts/2/jobs":
+					jobsRequested = true
+					return testResponse(r, http.StatusOK, `{"total_count":1,"jobs":[{"name":"test","conclusion":"failure"}]}`)
+				default:
+					return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+				}
+			})
+			api := &watcherClient{client: client, repo: watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}}
+			got, eligible, err := api.readAttempt(context.Background(), triggerEvent{RunID: 51, WorkflowID: 7, WorkflowName: "CI", Attempt: 2})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("readAttempt error = %v, want error=%t", err, tc.wantErr)
+			}
+			if err != nil {
+				return
+			}
+			if eligible != tc.wantEligible {
+				t.Fatalf("eligible=%t, want %t", eligible, tc.wantEligible)
+			}
+			if tc.wantEligible {
+				if got.FailedJobs == nil || len(got.FailedJobs) != 1 || got.FailedJobs[0] != "test" || !jobsRequested {
+					t.Fatalf("attempt job evidence = %#v, jobs requested=%t", got.FailedJobs, jobsRequested)
+				}
+				if got.HTMLURL != "https://github.com/orang-gaboets/octostate/actions/runs/51/attempts/2" {
+					t.Fatalf("attempt URL = %q", got.HTMLURL)
+				}
+			}
+		})
+	}
+}
+
+func TestReadAttemptMarksExpiredJobEvidenceUnavailable(t *testing.T) {
+	t.Parallel()
+
+	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		if strings.HasSuffix(r.URL.Path, "/jobs") {
+			return testResponse(r, http.StatusNotFound, `{"message":"run jobs are no longer available"}`)
+		}
+		return testResponse(r, http.StatusOK, workflowRunPayload(7, "main", 42))
+	})
+	api := &watcherClient{client: client, repo: watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}}
+	attempt, eligible, err := api.readAttempt(context.Background(), triggerEvent{RunID: 51, WorkflowID: 7, WorkflowName: "CI", Attempt: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !eligible || attempt.JobDataAvailable || len(attempt.FailedJobs) != 0 {
+		t.Fatalf("attempt = %#v, eligible=%t", attempt, eligible)
+	}
+}
+
+func TestPatchIssueAcceptsAmbiguousWriteWhenReadbackMatches(t *testing.T) {
+	t.Parallel()
+
+	const initialBody = "old managed issue body"
+	var currentTitle, currentBody = "Incident", initialBody
+	var currentLabels = []string{"actions-watcher", "workflow: failing", "triaged"}
+	patches := 0
+	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		switch {
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12" && r.Method == http.MethodGet:
+			return testResponse(r, http.StatusOK, testIssueJSON(currentTitle, currentBody, "open", currentLabels))
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12/comments" && r.Method == http.MethodGet:
+			return testResponse(r, http.StatusOK, `[]`)
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12" && r.Method == http.MethodPatch:
+			patches++
+			var request struct {
+				Title  string   `json:"title"`
+				Body   string   `json:"body"`
+				Labels []string `json:"labels"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Fatalf("decode issue patch: %v", err)
+			}
+			currentTitle, currentBody, currentLabels = request.Title, request.Body, request.Labels
+			return testResponse(r, http.StatusInternalServerError, `{"message":"response lost after the write"}`)
+		default:
+			return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+		}
+	})
+	api := &watcherClient{client: client, repo: watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}}
+	current := watcher.IssueSnapshot{
+		Number: 12, State: "open", AuthorLogin: expectedAppSlug + "[bot]", Title: currentTitle,
+		Body: initialBody, Labels: []string{"actions-watcher", "workflow: failing", "triaged"},
+	}
+	if err := api.patchIssue(context.Background(), current, "Incident", "new managed issue body", []string{"actions-watcher", "triaged", "workflow: recovered"}); err != nil {
+		t.Fatal(err)
+	}
+	if patches != 1 || currentTitle != "Incident" || currentBody != "new managed issue body" || !sameLabels(currentLabels, []string{"actions-watcher", "triaged", "workflow: recovered"}) {
+		t.Fatalf("write readback mismatch: patches=%d title=%q body=%q labels=%v", patches, currentTitle, currentBody, currentLabels)
+	}
+}
+
+func TestPatchIssueRefusesIssueClosedDuringPreflight(t *testing.T) {
+	t.Parallel()
+
+	patches := 0
+	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		switch {
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12" && r.Method == http.MethodGet:
+			return testResponse(r, http.StatusOK, `{"number":12,"state":"closed","title":"Incident","body":"body","closed_at":"2026-11-28T12:00:00Z","labels":[{"name":"actions-watcher"},{"name":"workflow: failing"}],"user":{"login":"`+expectedAppSlug+`[bot]"}}`)
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12/comments" && r.Method == http.MethodGet:
+			return testResponse(r, http.StatusOK, `[]`)
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12" && r.Method == http.MethodPatch:
+			patches++
+			return testResponse(r, http.StatusOK, `{}`)
+		default:
+			return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+		}
+	})
+	api := &watcherClient{client: client, repo: watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}}
+	current := watcher.IssueSnapshot{
+		Number: 12, State: "open", AuthorLogin: expectedAppSlug + "[bot]", Title: "Incident",
+		Body: "body", Labels: []string{"actions-watcher", "workflow: failing"},
+	}
+	if err := api.patchIssue(context.Background(), current, "Incident", "changed body", current.Labels); err == nil {
+		t.Fatal("closed issue was accepted for update")
+	}
+	if patches != 0 {
+		t.Fatalf("closed issue received %d PATCH requests", patches)
+	}
+}
+
+func TestEnsureCommentsAcceptsAmbiguousWriteWhenMarkerIsReadBack(t *testing.T) {
+	t.Parallel()
+
+	const issueBody = "incident body"
+	var comments []map[string]any
+	commentWrites := 0
+	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		switch {
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12" && r.Method == http.MethodGet:
+			return testResponse(r, http.StatusOK, testIssueJSON("Incident", issueBody, "open", []string{"actions-watcher", "workflow: failing"}))
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12/comments" && r.Method == http.MethodGet:
+			encoded, _ := json.Marshal(comments)
+			return testResponse(r, http.StatusOK, string(encoded))
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12/comments" && r.Method == http.MethodPost:
+			commentWrites++
+			var request struct {
+				Body string `json:"body"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Fatalf("decode comment request: %v", err)
+			}
+			comments = append(comments, map[string]any{
+				"id": 99, "body": request.Body,
+				"user": map[string]string{"login": expectedAppSlug + "[bot]"},
+			})
+			return testResponse(r, http.StatusInternalServerError, `{"message":"response lost after the write"}`)
+		default:
+			return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+		}
+	})
+	api := &watcherClient{client: client, repo: watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}, appLogin: expectedAppSlug + "[bot]"}
+	issue := watcher.IssueSnapshot{
+		Number: 12, State: "open", AuthorLogin: expectedAppSlug + "[bot]", Title: "Incident",
+		Body: issueBody, Labels: []string{"actions-watcher", "workflow: failing"},
+	}
+	comment := watcher.ManagedComment{Marker: "<!-- actions-watcher:failure:v1 workflow_id=7 run_id=51 attempt=1 -->", Body: "failure evidence\n\n<!-- actions-watcher:failure:v1 workflow_id=7 run_id=51 attempt=1 -->"}
+	updated, err := api.ensureComments(context.Background(), issue, []watcher.ManagedComment{comment})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if commentWrites != 1 || len(updated.Comments) != 1 || updated.Comments[0].Body != comment.Body {
+		t.Fatalf("write readback mismatch: writes=%d comments=%#v", commentWrites, updated.Comments)
+	}
+}
+
+func TestApplyChangeForLateFailureOnlyAddsComment(t *testing.T) {
+	t.Parallel()
+
+	const issueBody = "managed status body"
+	labels := []string{"actions-watcher", "workflow: recovered", "triaged"}
+	var comments []map[string]any
+	labelReads, issuePatches, commentWrites := 0, 0, 0
+	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		switch {
+		case r.URL.Path == "/repos/orang-gaboets/octostate/labels" && r.Method == http.MethodGet:
+			labelReads++
+			return testResponse(r, http.StatusNotFound, `{"message":"labels are not provisioned"}`)
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12" && r.Method == http.MethodGet:
+			return testResponse(r, http.StatusOK, testIssueJSON("Incident", issueBody, "open", labels))
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12/comments" && r.Method == http.MethodGet:
+			encoded, _ := json.Marshal(comments)
+			return testResponse(r, http.StatusOK, string(encoded))
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12/comments" && r.Method == http.MethodPost:
+			commentWrites++
+			var request struct {
+				Body string `json:"body"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Fatalf("decode comment request: %v", err)
+			}
+			comments = append(comments, map[string]any{"id": 1, "body": request.Body, "user": map[string]string{"login": expectedAppSlug + "[bot]"}})
+			return testResponse(r, http.StatusCreated, `{"id":1}`)
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12" && r.Method == http.MethodPatch:
+			issuePatches++
+			return testResponse(r, http.StatusOK, `{}`)
+		default:
+			return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+		}
+	})
+	api := &watcherClient{client: client, repo: watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}, appLogin: expectedAppSlug + "[bot]"}
+	initial := []watcher.IssueSnapshot{{
+		Number: 12, State: "open", AuthorLogin: expectedAppSlug + "[bot]", Title: "Incident",
+		Body: issueBody, Labels: labels,
+	}}
+	change := watcher.IssueChange{
+		Action: watcher.ActionUpdate, IssueNumber: 12, Title: "Incident", Body: issueBody,
+		Status:   watcher.StatusRecovered,
+		Comments: []watcher.ManagedComment{{Marker: "<!-- failure-marker -->", Body: "late failure evidence\n\n<!-- failure-marker -->"}},
+	}
+	if _, err := api.applyChange(context.Background(), change, initial); err != nil {
+		t.Fatal(err)
+	}
+	if labelReads != 0 || issuePatches != 0 || commentWrites != 1 {
+		t.Fatalf("late failure effects: label reads=%d issue patches=%d comments=%d", labelReads, issuePatches, commentWrites)
+	}
+}
+
+type roundTripperFunc func(*http.Request) *http.Response
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r), nil }
+
+func testGitHubClient(t *testing.T, respond func(*http.Request) *http.Response) *gh.Client {
+	t.Helper()
+	httpClient := &http.Client{Transport: roundTripperFunc(respond)}
+	client, err := gh.NewClient(gh.WithHTTPClient(httpClient), gh.WithURLs(gh.Ptr("https://github.test/"), nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+func testResponse(request *http.Request, status int, body string) *http.Response {
+	return &http.Response{
+		StatusCode: status, Header: http.Header{"Content-Type": []string{"application/json"}},
+		Body: io.NopCloser(strings.NewReader(body)), Request: request,
+	}
+}
+
+func testIssueJSON(title, body, state string, labels []string) string {
+	labelObjects := make([]map[string]string, 0, len(labels))
+	for _, name := range labels {
+		labelObjects = append(labelObjects, map[string]string{"name": name})
+	}
+	issue := map[string]any{
+		"number": 12, "state": state, "title": title, "body": body,
+		"labels": labelObjects, "user": map[string]string{"login": expectedAppSlug + "[bot]"},
+	}
+	encoded, _ := json.Marshal(issue)
+	return string(encoded)
+}
+
+func workflowRunPayload(workflowID int64, branch string, headRepositoryID int64) string {
+	return fmt.Sprintf(`{"id":51,"name":"CI","workflow_id":%d,"path":".github/workflows/ci.yml@refs/heads/main","run_number":10,"run_attempt":2,"event":"push","status":"completed","conclusion":"failure","head_branch":%q,"head_sha":"%s","run_started_at":"2026-11-28T10:00:00Z","updated_at":"2026-11-28T10:01:00Z","repository":{"id":42,"full_name":"orang-gaboets/octostate"},"head_repository":{"id":%d,"full_name":"orang-gaboets/octostate"}}`, workflowID, branch, strings.Repeat("a", 40), headRepositoryID)
+}
+
+func TestNormalizeAPIURLAllowsOnlyHTTPSOrLoopbackHTTP(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{
+		{value: "https://api.github.com", want: true},
+		{value: "http://127.0.0.1:8080/api/v3", want: true},
+		{value: "http://example.com/api/v3", want: false},
+		{value: "https://user@example.com", want: false},
+		{value: "https://example.com?token=secret", want: false},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			_, err := normalizeAPIURL(tc.value)
+			if (err == nil) != tc.want {
+				t.Fatalf("normalizeAPIURL(%q) error=%v, want success=%t", tc.value, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestWriteResultEmitsJSONOnly(t *testing.T) {
+	t.Parallel()
+
+	var output strings.Builder
+	if err := writeResult(&output, commandResult{Action: watcher.ActionNoop, Repository: expectedRepoName}); err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(output.String()), &decoded); err != nil {
+		t.Fatalf("result is not JSON: %q: %v", output.String(), err)
+	}
+	if decoded["action"] != string(watcher.ActionNoop) {
+		t.Fatalf("result = %#v", decoded)
+	}
+}
+
+func TestGitHubAPIBasePathNormalization(t *testing.T) {
+	t.Parallel()
+
+	got, err := normalizeAPIURL("https://github.example/api/v3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Path != "/api/v3/" {
+		t.Fatalf("normalized path = %q", u.Path)
+	}
+}

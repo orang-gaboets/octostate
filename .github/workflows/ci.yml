@@ -53,6 +53,12 @@ jobs:
       - name: Test workflow Action pin checker
         run: ruby .github/scripts/check-action-pins.test.rb
 
+      - name: Check Actions Watcher routing
+        run: ruby .github/scripts/check-actions-watcher-routing.rb
+
+      - name: Test Actions Watcher routing checker
+        run: ruby .github/scripts/check-actions-watcher-routing.test.rb
+
       - name: Test Release Please Git authentication workflow
         run: ruby .github/scripts/release-please-auth.test.rb
 
