@@ -189,17 +189,22 @@ func (c *watcherClient) listManagedIssues(ctx context.Context, workflowID int64,
 			if issue == nil || issue.IsPullRequest() || issue.User == nil || !strings.EqualFold(issue.User.GetLogin(), c.appLogin) {
 				continue
 			}
+			managedLabel := false
+			for _, label := range issue.Labels {
+				if label != nil && label.GetName() == watcher.ManagedLabel {
+					managedLabel = true
+					break
+				}
+			}
 			if !strings.Contains(issue.GetBody(), "<!-- actions-watcher:v1 ") {
-				for _, label := range issue.Labels {
-					if label != nil && label.GetName() == watcher.ManagedLabel {
-						return nil, fmt.Errorf("issue #%d is labeled as a watcher incident but has no identity marker", issue.GetNumber())
-					}
+				if managedLabel {
+					return nil, fmt.Errorf("issue #%d is labeled as a watcher incident but has no identity marker", issue.GetNumber())
 				}
 				continue
 			}
 			id, name, identityErr := watcher.ParseIdentity(c.repo, issue.GetBody())
 			if identityErr != nil {
-				if strings.Contains(issue.GetBody(), fmt.Sprintf("workflow_id=%d ", workflowID)) {
+				if managedLabel || strings.Contains(issue.GetBody(), fmt.Sprintf("workflow_id=%d ", workflowID)) {
 					return nil, fmt.Errorf("issue #%d authored by the App has an invalid watcher identity: %w", issue.GetNumber(), identityErr)
 				}
 				continue
