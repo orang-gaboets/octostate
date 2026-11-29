@@ -135,9 +135,7 @@ func (c *watcherClient) readAttempt(ctx context.Context, event triggerEvent) (wa
 		}
 	}
 	htmlURL := fmt.Sprintf("https://github.com/%s/actions/runs/%d", expectedRepoName, event.RunID)
-	if event.Attempt > 1 {
-		htmlURL += fmt.Sprintf("/attempts/%d", event.Attempt)
-	}
+	htmlURL += fmt.Sprintf("/attempts/%d", event.Attempt)
 	return watcher.RunAttempt{
 		WorkflowID: run.GetWorkflowID(), WorkflowName: run.GetName(), RunID: run.GetID(), RunNumber: run.GetRunNumber(), Attempt: run.GetRunAttempt(),
 		Event: run.GetEvent(), HeadBranch: run.GetHeadBranch(), Conclusion: conclusion, HeadSHA: run.GetHeadSHA(), HTMLURL: htmlURL,

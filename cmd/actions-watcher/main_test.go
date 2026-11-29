@@ -180,7 +180,7 @@ func TestReadAttemptRequiresTrustedRunIdentityAndRepository(t *testing.T) {
 			client := testGitHubClient(t, func(r *http.Request) *http.Response {
 				switch r.URL.Path {
 				case "/repos/orang-gaboets/octostate/actions/runs/51/attempts/2":
-					return testResponse(r, http.StatusOK, workflowRunPayload(tc.workflowID, tc.branch, tc.headRepository))
+					return testResponse(r, http.StatusOK, workflowRunPayload(tc.workflowID, tc.branch, tc.headRepository, 2))
 				case "/repos/orang-gaboets/octostate/actions/runs/51/attempts/2/jobs":
 					jobsRequested = true
 					return testResponse(r, http.StatusOK, `{"total_count":1,"jobs":[{"name":"test","conclusion":"failure"}]}`)
@@ -218,7 +218,7 @@ func TestReadAttemptMarksExpiredJobEvidenceUnavailable(t *testing.T) {
 		if strings.HasSuffix(r.URL.Path, "/jobs") {
 			return testResponse(r, http.StatusNotFound, `{"message":"run jobs are no longer available"}`)
 		}
-		return testResponse(r, http.StatusOK, workflowRunPayload(7, "main", 42))
+		return testResponse(r, http.StatusOK, workflowRunPayload(7, "main", 42, 2))
 	})
 	api := &watcherClient{client: client, repo: watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}}
 	attempt, eligible, err := api.readAttempt(context.Background(), triggerEvent{RunID: 51, WorkflowID: 7, WorkflowName: "CI", Attempt: 2})
@@ -227,6 +227,28 @@ func TestReadAttemptMarksExpiredJobEvidenceUnavailable(t *testing.T) {
 	}
 	if !eligible || attempt.JobDataAvailable || len(attempt.FailedJobs) != 0 {
 		t.Fatalf("attempt = %#v, eligible=%t", attempt, eligible)
+	}
+}
+
+func TestReadAttemptLinksToAttemptOne(t *testing.T) {
+	t.Parallel()
+
+	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		if strings.HasSuffix(r.URL.Path, "/jobs") {
+			return testResponse(r, http.StatusOK, `{"total_count":1,"jobs":[{"name":"test","conclusion":"failure"}]}`)
+		}
+		if r.URL.Path == "/repos/orang-gaboets/octostate/actions/runs/51/attempts/1" {
+			return testResponse(r, http.StatusOK, workflowRunPayload(7, "main", 42, 1))
+		}
+		return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+	})
+	api := &watcherClient{client: client, repo: watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}}
+	attempt, eligible, err := api.readAttempt(context.Background(), triggerEvent{RunID: 51, WorkflowID: 7, WorkflowName: "CI", Attempt: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !eligible || attempt.HTMLURL != "https://github.com/orang-gaboets/octostate/actions/runs/51/attempts/1" {
+		t.Fatalf("attempt URL = %q, eligible=%t", attempt.HTMLURL, eligible)
 	}
 }
 
@@ -433,8 +455,8 @@ func testIssueJSON(title, body, state string, labels []string) string {
 	return string(encoded)
 }
 
-func workflowRunPayload(workflowID int64, branch string, headRepositoryID int64) string {
-	return fmt.Sprintf(`{"id":51,"name":"CI","workflow_id":%d,"path":".github/workflows/ci.yml@refs/heads/main","run_number":10,"run_attempt":2,"event":"push","status":"completed","conclusion":"failure","head_branch":%q,"head_sha":"%s","run_started_at":"2026-11-28T10:00:00Z","updated_at":"2026-11-28T10:01:00Z","repository":{"id":42,"full_name":"orang-gaboets/octostate"},"head_repository":{"id":%d,"full_name":"orang-gaboets/octostate"}}`, workflowID, branch, strings.Repeat("a", 40), headRepositoryID)
+func workflowRunPayload(workflowID int64, branch string, headRepositoryID int64, attempt int) string {
+	return fmt.Sprintf(`{"id":51,"name":"CI","workflow_id":%d,"path":".github/workflows/ci.yml@refs/heads/main","run_number":10,"run_attempt":%d,"event":"push","status":"completed","conclusion":"failure","head_branch":%q,"head_sha":"%s","run_started_at":"2026-11-28T10:00:00Z","updated_at":"2026-11-28T10:01:00Z","repository":{"id":42,"full_name":"orang-gaboets/octostate"},"head_repository":{"id":%d,"full_name":"orang-gaboets/octostate"}}`, workflowID, attempt, branch, strings.Repeat("a", 40), headRepositoryID)
 }
 
 func TestNormalizeAPIURLAllowsOnlyHTTPSOrLoopbackHTTP(t *testing.T) {

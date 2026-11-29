@@ -529,7 +529,7 @@ func validRunURL(repo RepositoryIdentity, attempt RunAttempt) bool {
 		return false
 	}
 	base := fmt.Sprintf("/%s/%s/actions/runs/%d", repo.Owner, repo.Name, attempt.RunID)
-	return strings.EqualFold(u.Path, base) || strings.EqualFold(u.Path, fmt.Sprintf("%s/attempts/%d", base, attempt.Attempt))
+	return strings.EqualFold(u.Path, fmt.Sprintf("%s/attempts/%d", base, attempt.Attempt))
 }
 
 func renderManaged(state IncidentState, marker string) string {

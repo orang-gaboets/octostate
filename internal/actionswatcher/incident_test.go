@@ -199,7 +199,7 @@ func TestReconcileEventTreatsRerunAttemptAsDistinctFailure(t *testing.T) {
 	rerun.Attempt = 2
 	rerun.StartedAt = first.StartedAt.Add(time.Hour)
 	rerun.CompletedAt = rerun.StartedAt.Add(time.Minute)
-	rerun.HTMLURL += "/attempts/2"
+	rerun.HTMLURL = "https://github.com/orang-gaboets/octostate/actions/runs/5/attempts/2"
 
 	change, err := ReconcileEvent(repo, "watcher[bot]", rerun, []IssueSnapshot{issue})
 	if err != nil {
@@ -207,6 +207,15 @@ func TestReconcileEventTreatsRerunAttemptAsDistinctFailure(t *testing.T) {
 	}
 	if change.Action != ActionUpdate || len(change.Comments) != 1 || !strings.Contains(change.Comments[0].Body, "attempt=2") {
 		t.Fatalf("rerun attempt was not recorded separately: %#v", change)
+	}
+}
+
+func TestValidateAttemptRequiresAttemptSpecificURL(t *testing.T) {
+	repo := RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}
+	attempt := testAttempt(1, "failure", "2026-11-28T10:00:00Z")
+	attempt.HTMLURL = "https://github.com/orang-gaboets/octostate/actions/runs/1"
+	if err := validateAttempt(repo, attempt); err == nil {
+		t.Fatal("run URL without an attempt number was accepted")
 	}
 }
 
@@ -333,7 +342,7 @@ func testAttempt(runID int64, conclusion, startedAt string) RunAttempt {
 	attempt := RunAttempt{
 		WorkflowID: 7, WorkflowName: "CI", RunID: runID, RunNumber: int(runID), Attempt: 1,
 		Event: "push", HeadBranch: "main", Conclusion: conclusion, HeadSHA: strings.Repeat("a", 40),
-		HTMLURL:   "https://github.com/orang-gaboets/octostate/actions/runs/" + strconv.FormatInt(runID, 10),
+		HTMLURL:   "https://github.com/orang-gaboets/octostate/actions/runs/" + strconv.FormatInt(runID, 10) + "/attempts/1",
 		StartedAt: started, CompletedAt: started.Add(time.Minute), JobDataAvailable: true,
 	}
 	if IsFailureConclusion(conclusion) {
