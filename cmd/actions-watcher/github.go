@@ -190,6 +190,11 @@ func (c *watcherClient) listManagedIssues(ctx context.Context, workflowID int64,
 				continue
 			}
 			if !strings.Contains(issue.GetBody(), "<!-- actions-watcher:v1 ") {
+				for _, label := range issue.Labels {
+					if label != nil && label.GetName() == watcher.ManagedLabel {
+						return nil, fmt.Errorf("issue #%d is labeled as a watcher incident but has no identity marker", issue.GetNumber())
+					}
+				}
 				continue
 			}
 			id, name, identityErr := watcher.ParseIdentity(c.repo, issue.GetBody())
