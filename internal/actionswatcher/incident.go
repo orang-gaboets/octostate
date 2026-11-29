@@ -335,6 +335,9 @@ func managedIssuesForWorkflow(repo RepositoryIdentity, appLogin string, attempt 
 			continue
 		}
 		if id != attempt.WorkflowID || name != attempt.WorkflowName {
+			if issue.AuthorLogin == appLogin && (id == attempt.WorkflowID || name == attempt.WorkflowName) {
+				return nil, nil, fmt.Errorf("issue #%d has a mismatched watcher workflow identity", issue.Number)
+			}
 			continue
 		}
 		if issue.AuthorLogin != appLogin {
@@ -481,19 +484,21 @@ func ParseIdentity(repo RepositoryIdentity, body string) (int64, string, error) 
 	if marker == "" || !strings.HasSuffix(marker, " -->") {
 		return 0, "", errors.New("managed issue identity marker is missing or malformed")
 	}
-	fields := strings.Fields(strings.TrimSuffix(strings.TrimPrefix(marker, identityPrefix), " -->"))
-	if len(fields) != 3 || !strings.HasPrefix(fields[0], "repo_id=") || !strings.HasPrefix(fields[1], "workflow_id=") || !strings.HasPrefix(fields[2], "workflow_name=") {
+	identity := strings.TrimSuffix(strings.TrimPrefix(marker, identityPrefix), " -->")
+	repoField, rest, ok := strings.Cut(identity, " ")
+	workflowField, nameField, hasName := strings.Cut(rest, " ")
+	if !ok || !hasName || !strings.HasPrefix(repoField, "repo_id=") || !strings.HasPrefix(workflowField, "workflow_id=") || !strings.HasPrefix(nameField, "workflow_name=") {
 		return 0, "", errors.New("managed issue identity fields are malformed")
 	}
-	repoID, err := strconv.ParseInt(strings.TrimPrefix(fields[0], "repo_id="), 10, 64)
+	repoID, err := strconv.ParseInt(strings.TrimPrefix(repoField, "repo_id="), 10, 64)
 	if err != nil || repoID != repo.ID {
 		return 0, "", errors.New("managed issue repository identity does not match")
 	}
-	workflowID, err := strconv.ParseInt(strings.TrimPrefix(fields[1], "workflow_id="), 10, 64)
+	workflowID, err := strconv.ParseInt(strings.TrimPrefix(workflowField, "workflow_id="), 10, 64)
 	if err != nil || workflowID <= 0 {
 		return 0, "", errors.New("managed issue workflow ID is invalid")
 	}
-	workflowName, err := strconv.Unquote(strings.TrimPrefix(fields[2], "workflow_name="))
+	workflowName, err := strconv.Unquote(strings.TrimPrefix(nameField, "workflow_name="))
 	if err != nil || !IsMonitoredWorkflow(workflowName) {
 		return 0, "", errors.New("managed issue workflow name is invalid")
 	}

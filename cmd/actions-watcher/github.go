@@ -200,6 +200,9 @@ func (c *watcherClient) listManagedIssues(ctx context.Context, workflowID int64,
 				continue
 			}
 			if id != workflowID || name != workflowName {
+				if id == workflowID || name == workflowName {
+					return nil, fmt.Errorf("issue #%d has a mismatched watcher workflow identity", issue.GetNumber())
+				}
 				continue
 			}
 			snapshot, err := c.issueSnapshot(ctx, issue, issue.GetState() == "open")

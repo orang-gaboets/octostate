@@ -91,6 +91,24 @@ func TestMonitoredWorkflowAllowlist(t *testing.T) {
 	}
 }
 
+func TestParseIdentitySupportsWorkflowNamesWithSpaces(t *testing.T) {
+	repo := RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}
+	for _, name := range []string{
+		"CodeQL Security", "Go vulnerability monitoring", "Go toolchain remediation",
+		"Release Please", "Contributor showcase", "Trusted Live Integration",
+	} {
+		t.Run(name, func(t *testing.T) {
+			id, gotName, err := ParseIdentity(repo, identityMarker(repo, 7, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if id != 7 || gotName != name {
+				t.Fatalf("identity = (%d, %q), want (7, %q)", id, gotName, name)
+			}
+		})
+	}
+}
+
 func TestEventAndConclusionEligibility(t *testing.T) {
 	t.Parallel()
 
@@ -216,6 +234,17 @@ func TestValidateAttemptRequiresAttemptSpecificURL(t *testing.T) {
 	attempt.HTMLURL = "https://github.com/orang-gaboets/octostate/actions/runs/1"
 	if err := validateAttempt(repo, attempt); err == nil {
 		t.Fatal("run URL without an attempt number was accepted")
+	}
+}
+
+func TestReconcileEventRejectsMismatchedWatcherIdentity(t *testing.T) {
+	repo := RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}
+	issue := IssueSnapshot{
+		Number: 12, State: "open", AuthorLogin: "watcher[bot]",
+		Body: "<!-- actions-watcher:v1 repo_id=42 workflow_id=8 workflow_name=\"CI\" -->",
+	}
+	if _, err := ReconcileEvent(repo, "watcher[bot]", testAttempt(1, "failure", "2026-11-28T10:00:00Z"), []IssueSnapshot{issue}); err == nil {
+		t.Fatal("mismatched watcher identity was ignored, allowing a duplicate incident")
 	}
 }
 
