@@ -372,7 +372,8 @@ func TestReadAttemptRequiresTrustedRunIdentityAndRepository(t *testing.T) {
 		{name: "trusted failure", workflowID: 7, branch: "main", headRepository: 42, wantEligible: true, wantJobs: true},
 		{name: "workflow ID mismatch", workflowID: 8, branch: "main", headRepository: 42, wantErr: true},
 		{name: "workflow name mismatch", workflowID: 7, workflowName: "Untrusted", branch: "main", headRepository: 42, wantErr: true},
-		{name: "workflow path mismatch", workflowID: 7, workflowPath: ".github/workflows/codeql.yml@refs/heads/main", branch: "main", headRepository: 42, wantErr: true},
+		{name: "workflow path mismatch", workflowID: 7, workflowPath: ".github/workflows/codeql.yml@main", branch: "main", headRepository: 42, wantErr: true},
+		{name: "workflow filename contains ref delimiter", workflowID: 7, workflowPath: ".github/workflows/ci.yml@rogue.yml@main", branch: "main", headRepository: 42, wantErr: true},
 		{name: "repository mismatch", workflowID: 7, branch: "main", repositoryID: 43, headRepository: 42, wantErr: true},
 		{name: "fork source", workflowID: 7, branch: "main", headRepository: 43, wantErr: true},
 		{name: "untrusted branch", workflowID: 7, branch: "feature", headRepository: 42},
@@ -394,7 +395,7 @@ func TestReadAttemptRequiresTrustedRunIdentityAndRepository(t *testing.T) {
 						payload = strings.Replace(payload, `"name":"CI"`, fmt.Sprintf(`"name":%q`, tc.workflowName), 1)
 					}
 					if tc.workflowPath != "" {
-						payload = strings.Replace(payload, `"path":".github/workflows/ci.yml@refs/heads/main"`, fmt.Sprintf(`"path":%q`, tc.workflowPath), 1)
+						payload = strings.Replace(payload, `"path":".github/workflows/ci.yml@main"`, fmt.Sprintf(`"path":%q`, tc.workflowPath), 1)
 					}
 					if tc.event != "" {
 						payload = strings.Replace(payload, `"event":"push"`, fmt.Sprintf(`"event":%q`, tc.event), 1)
@@ -776,7 +777,7 @@ func testIssueJSON(title, body, state string, labels []string) string {
 }
 
 func workflowRunPayload(workflowID int64, branch string, headRepositoryID int64, attempt int) string {
-	return fmt.Sprintf(`{"id":51,"name":"CI","workflow_id":%d,"path":".github/workflows/ci.yml@refs/heads/main","run_number":10,"run_attempt":%d,"event":"push","status":"completed","conclusion":"failure","head_branch":%q,"head_sha":"%s","run_started_at":"2026-11-28T10:00:00Z","updated_at":"2026-11-28T10:01:00Z","repository":{"id":42,"full_name":"orang-gaboets/octostate"},"head_repository":{"id":%d,"full_name":"orang-gaboets/octostate"}}`, workflowID, attempt, branch, strings.Repeat("a", 40), headRepositoryID)
+	return fmt.Sprintf(`{"id":51,"name":"CI","workflow_id":%d,"path":".github/workflows/ci.yml@main","run_number":10,"run_attempt":%d,"event":"push","status":"completed","conclusion":"failure","head_branch":%q,"head_sha":"%s","run_started_at":"2026-11-28T10:00:00Z","updated_at":"2026-11-28T10:01:00Z","repository":{"id":42,"full_name":"orang-gaboets/octostate"},"head_repository":{"id":%d,"full_name":"orang-gaboets/octostate"}}`, workflowID, attempt, branch, strings.Repeat("a", 40), headRepositoryID)
 }
 
 func TestNormalizeAPIURLAllowsOnlyHTTPSOrLoopbackHTTP(t *testing.T) {
