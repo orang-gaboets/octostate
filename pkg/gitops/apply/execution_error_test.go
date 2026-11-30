@@ -539,7 +539,8 @@ func TestExecuteFailureOmitsCallerSuppliedResourceIDsOutsideValidatedInputs(t *t
 	if marshalErr != nil {
 		t.Fatalf("marshal report: %v", marshalErr)
 	}
-	assertSafeText(t, err.Error(), string(encoded), "ghp_sensitive", "private@example.com")
+	assertSafeText(t, err.Error(), "ghp_sensitive", "private@example.com")
+	assertSafeText(t, string(encoded), "ghp_sensitive", "private@example.com")
 }
 
 func TestApplyServiceMutationMethodsAreExplicitlyClassified(t *testing.T) {
