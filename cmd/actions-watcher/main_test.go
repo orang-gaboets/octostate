@@ -132,6 +132,72 @@ func TestListManagedIssuesRejectsManagedIssueWithoutIdentity(t *testing.T) {
 	}
 }
 
+func TestListManagedIssuesRoutesIdentityFromAppAuthoredCommentMarkers(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name           string
+		workflowID     int64
+		workflowName   string
+		comments       string
+		wantIssueCount int
+		wantErr        bool
+	}{
+		{
+			name:           "unrelated workflow is not blocked",
+			workflowID:     8,
+			workflowName:   "CodeQL Security",
+			comments:       `[{"user":{"login":"` + expectedAppSlug + `[bot]"},"body":"failure evidence\n\n<!-- actions-watcher:failure:v1 workflow_id=7 run_id=51 attempt=1 -->"}]`,
+			wantIssueCount: 0,
+		},
+		{
+			name:         "matching workflow fails closed for missing body identity",
+			workflowID:   7,
+			workflowName: "CI",
+			comments:     `[{"user":{"login":"` + expectedAppSlug + `[bot]"},"body":"observed recovery\n\n<!-- actions-watcher:recovery:v1 workflow_id=7 run_id=51 attempt=2 -->"}]`,
+			wantErr:      true,
+		},
+		{
+			name:         "conflicting comment identities fail closed",
+			workflowID:   8,
+			workflowName: "CodeQL Security",
+			comments:     `[{"user":{"login":"` + expectedAppSlug + `[bot]"},"body":"<!-- actions-watcher:failure:v1 workflow_id=7 run_id=51 attempt=1 -->"},{"user":{"login":"` + expectedAppSlug + `[bot]"},"body":"<!-- actions-watcher:failure:v1 workflow_id=8 run_id=52 attempt=1 -->"}]`,
+			wantErr:      true,
+		},
+		{
+			name:         "human-authored marker is not trusted",
+			workflowID:   8,
+			workflowName: "CodeQL Security",
+			comments:     `[{"user":{"login":"maintainer"},"body":"<!-- actions-watcher:failure:v1 workflow_id=7 run_id=51 attempt=1 -->"}]`,
+			wantErr:      true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := testGitHubClient(t, func(r *http.Request) *http.Response {
+				switch r.URL.Path {
+				case "/repos/orang-gaboets/octostate/issues":
+					return testResponse(r, http.StatusOK, `[{"number":12,"state":"open","title":"incident","body":"identity marker was removed","labels":[{"name":"actions-watcher"}],"user":{"login":"`+expectedAppSlug+`[bot]"}}]`)
+				case "/repos/orang-gaboets/octostate/issues/12/comments":
+					return testResponse(r, http.StatusOK, tc.comments)
+				default:
+					return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+				}
+			})
+			api := &watcherClient{
+				client: client, repo: watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"},
+				appLogin: expectedAppSlug + "[bot]",
+			}
+			issues, err := api.listManagedIssues(context.Background(), tc.workflowID, tc.workflowName)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("listManagedIssues error = %v, want error=%t", err, tc.wantErr)
+			}
+			if err == nil && len(issues) != tc.wantIssueCount {
+				t.Fatalf("listManagedIssues returned %d issues, want %d", len(issues), tc.wantIssueCount)
+			}
+		})
+	}
+}
+
 func TestListManagedIssuesRejectsManagedIssueWithMalformedIdentity(t *testing.T) {
 	t.Parallel()
 

@@ -199,7 +199,20 @@ func (c *watcherClient) listManagedIssues(ctx context.Context, workflowID int64,
 			}
 			if !strings.Contains(issue.GetBody(), "<!-- actions-watcher:v1 ") {
 				if managedLabel {
-					return nil, fmt.Errorf("issue #%d is labeled as a watcher incident but has no identity marker", issue.GetNumber())
+					snapshot, err := c.issueSnapshot(ctx, issue, true)
+					if err != nil {
+						return nil, fmt.Errorf("read comments for watcher issue #%d without an identity marker: %w", issue.GetNumber(), err)
+					}
+					id, found, err := commentWorkflowID(snapshot.Comments, c.appLogin)
+					if err != nil || !found {
+						if err != nil {
+							return nil, fmt.Errorf("issue #%d has no unique workflow identity in its App-authored comments: %w", issue.GetNumber(), err)
+						}
+						return nil, fmt.Errorf("issue #%d is labeled as a watcher incident but has no recoverable workflow identity", issue.GetNumber())
+					}
+					if id == workflowID {
+						return nil, fmt.Errorf("issue #%d belongs to workflow %d but has no identity marker", issue.GetNumber(), workflowID)
+					}
 				}
 				continue
 			}
@@ -233,6 +246,58 @@ func (c *watcherClient) listManagedIssues(ctx context.Context, workflowID int64,
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Number < result[j].Number })
 	return result, nil
+}
+
+// commentWorkflowID recovers only the stable workflow ID from validated App-authored markers.
+func commentWorkflowID(comments []watcher.CommentSnapshot, appLogin string) (int64, bool, error) {
+	const (
+		failurePrefix  = "<!-- actions-watcher:failure:v1 "
+		recoveryPrefix = "<!-- actions-watcher:recovery:v1 "
+	)
+	prefixes := [...]string{failurePrefix, recoveryPrefix}
+	keys := [...]string{"workflow_id", "run_id", "attempt"}
+	var workflowID int64
+	found := false
+	for _, comment := range comments {
+		if comment.AuthorLogin != appLogin {
+			continue
+		}
+		var marker, markerPrefix string
+		for _, line := range strings.Split(comment.Body, "\n") {
+			for _, prefix := range prefixes {
+				if !strings.Contains(line, prefix) {
+					continue
+				}
+				if marker != "" || !strings.HasPrefix(line, prefix) || !strings.HasSuffix(line, " -->") {
+					return 0, false, errors.New("comment marker is malformed or duplicated")
+				}
+				marker, markerPrefix = line, prefix
+			}
+		}
+		if marker == "" {
+			continue
+		}
+		fields := strings.Fields(strings.TrimSuffix(strings.TrimPrefix(marker, markerPrefix), " -->"))
+		if len(fields) != 3 {
+			return 0, false, errors.New("comment marker has invalid run identity fields")
+		}
+		var candidateID int64
+		for i, field := range fields {
+			key, raw, ok := strings.Cut(field, "=")
+			value, err := strconv.ParseInt(raw, 10, 64)
+			if !ok || key != keys[i] || err != nil || value <= 0 {
+				return 0, false, errors.New("comment marker has invalid run identity fields")
+			}
+			if i == 0 {
+				candidateID = value
+			}
+		}
+		if found && workflowID != candidateID {
+			return 0, false, errors.New("App-authored comments identify multiple workflows")
+		}
+		workflowID, found = candidateID, true
+	}
+	return workflowID, found, nil
 }
 
 // workflowIDHint attributes a damaged marker without treating it as valid.
