@@ -240,6 +240,31 @@ func TestListManagedIssuesIgnoresMalformedIdentityForDifferentWorkflow(t *testin
 	}
 }
 
+func TestListManagedIssuesRoutesMalformedIdentityFromAppAuthoredComments(t *testing.T) {
+	t.Parallel()
+
+	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		switch r.URL.Path {
+		case "/repos/orang-gaboets/octostate/issues":
+			return testResponse(r, http.StatusOK, `[{"number":12,"state":"open","title":"incident","body":"<!-- actions-watcher:v1 repo_id=42 workflow_name=CI -->","labels":[{"name":"actions-watcher"}],"user":{"login":"`+expectedAppSlug+`[bot]"}}]`)
+		case "/repos/orang-gaboets/octostate/issues/12/comments":
+			return testResponse(r, http.StatusOK, `[{"user":{"login":"`+expectedAppSlug+`[bot]"},"body":"failure evidence\n\n<!-- actions-watcher:failure:v1 workflow_id=7 run_id=51 attempt=1 -->"}]`)
+		default:
+			return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+		}
+	})
+	api := &watcherClient{
+		client: client, repo: watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"},
+		appLogin: expectedAppSlug + "[bot]",
+	}
+	if _, err := api.listManagedIssues(context.Background(), 7, "CI"); err == nil {
+		t.Fatal("malformed identity for the matching workflow was ignored")
+	}
+	if issues, err := api.listManagedIssues(context.Background(), 8, "CodeQL Security"); err != nil || len(issues) != 0 {
+		t.Fatalf("malformed CI issue blocked another workflow: issues=%#v err=%v", issues, err)
+	}
+}
+
 func TestListManagedIssuesDoesNotRouteByBodyTextOutsideMalformedIdentity(t *testing.T) {
 	t.Parallel()
 
