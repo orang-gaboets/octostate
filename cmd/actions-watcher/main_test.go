@@ -95,10 +95,14 @@ func TestListManagedIssuesIgnoresUnrelatedAppAuthoredIssue(t *testing.T) {
 	requests := 0
 	client := testGitHubClient(t, func(r *http.Request) *http.Response {
 		requests++
-		if r.URL.Path != "/repos/orang-gaboets/octostate/issues" || r.Method != http.MethodGet {
+		switch r.URL.Path {
+		case "/repos/orang-gaboets/octostate/issues":
+			return testResponse(r, http.StatusOK, `[{"number":9,"state":"open","title":"unrelated","body":"created by the App","user":{"login":"orang-gaboets-actions-watcher[bot]"}}]`)
+		case "/repos/orang-gaboets/octostate/issues/9/comments":
+			return testResponse(r, http.StatusOK, `[]`)
+		default:
 			return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
 		}
-		return testResponse(r, http.StatusOK, `[{"number":9,"state":"open","title":"unrelated","body":"created by the App","user":{"login":"orang-gaboets-actions-watcher[bot]"}}]`)
 	})
 	api := &watcherClient{
 		client: client, repo: watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"},
@@ -109,8 +113,8 @@ func TestListManagedIssuesIgnoresUnrelatedAppAuthoredIssue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(issues) != 0 || requests != 1 {
-		t.Fatalf("issues=%#v requests=%d, want no watcher issues after one list request", issues, requests)
+	if len(issues) != 0 || requests != 2 {
+		t.Fatalf("issues=%#v requests=%d, want no watcher issues after list and comment reads", issues, requests)
 	}
 }
 
@@ -193,6 +197,45 @@ func TestListManagedIssuesRoutesIdentityFromAppAuthoredCommentMarkers(t *testing
 			}
 			if err == nil && len(issues) != tc.wantIssueCount {
 				t.Fatalf("listManagedIssues returned %d issues, want %d", len(issues), tc.wantIssueCount)
+			}
+		})
+	}
+}
+
+func TestListManagedIssuesRoutesUnlabeledIssueFromAppAuthoredComments(t *testing.T) {
+	t.Parallel()
+
+	for _, body := range []string{
+		"identity marker was removed",
+		"<!-- actions-watcher:v1 repo_id=42 workflow_name=CI -->",
+	} {
+		t.Run(body, func(t *testing.T) {
+			client := testGitHubClient(t, func(r *http.Request) *http.Response {
+				switch r.URL.Path {
+				case "/repos/orang-gaboets/octostate/issues":
+					issue, err := json.Marshal(map[string]any{
+						"number": 12, "state": "open", "title": "incident", "body": body,
+						"user": map[string]string{"login": expectedAppSlug + "[bot]"},
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					return testResponse(r, http.StatusOK, "["+string(issue)+"]")
+				case "/repos/orang-gaboets/octostate/issues/12/comments":
+					return testResponse(r, http.StatusOK, `[{"user":{"login":"`+expectedAppSlug+`[bot]"},"body":"failure evidence\n\n<!-- actions-watcher:failure:v1 workflow_id=7 run_id=51 attempt=1 -->"}]`)
+				default:
+					return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+				}
+			})
+			api := &watcherClient{
+				client: client, repo: watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"},
+				appLogin: expectedAppSlug + "[bot]",
+			}
+			if _, err := api.listManagedIssues(context.Background(), 7, "CI"); err == nil {
+				t.Fatal("unlabeled watcher issue for the matching workflow was ignored")
+			}
+			if issues, err := api.listManagedIssues(context.Background(), 8, "CodeQL Security"); err != nil || len(issues) != 0 {
+				t.Fatalf("unlabeled CI issue blocked another workflow: issues=%#v err=%v", issues, err)
 			}
 		})
 	}

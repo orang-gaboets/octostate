@@ -198,21 +198,18 @@ func (c *watcherClient) listManagedIssues(ctx context.Context, workflowID int64,
 				}
 			}
 			if !strings.Contains(issue.GetBody(), "<!-- actions-watcher:v1 ") {
-				if managedLabel {
-					snapshot, err := c.issueSnapshot(ctx, issue, true)
-					if err != nil {
-						return nil, fmt.Errorf("read comments for watcher issue #%d without an identity marker: %w", issue.GetNumber(), err)
-					}
-					id, found, err := commentWorkflowID(snapshot.Comments, c.appLogin)
-					if err != nil || !found {
-						if err != nil {
-							return nil, fmt.Errorf("issue #%d has no unique workflow identity in its App-authored comments: %w", issue.GetNumber(), err)
-						}
+				id, found, err := c.appCommentWorkflowID(ctx, issue)
+				if err != nil {
+					return nil, fmt.Errorf("recover workflow identity from comments for App-authored issue #%d: %w", issue.GetNumber(), err)
+				}
+				if !found {
+					if managedLabel {
 						return nil, fmt.Errorf("issue #%d is labeled as a watcher incident but has no recoverable workflow identity", issue.GetNumber())
 					}
-					if id == workflowID {
-						return nil, fmt.Errorf("issue #%d belongs to workflow %d but has no identity marker", issue.GetNumber(), workflowID)
-					}
+					continue
+				}
+				if id == workflowID {
+					return nil, fmt.Errorf("issue #%d belongs to workflow %d but has no identity marker", issue.GetNumber(), workflowID)
 				}
 				continue
 			}
@@ -225,18 +222,15 @@ func (c *watcherClient) listManagedIssues(ctx context.Context, workflowID int64,
 					}
 					return nil, fmt.Errorf("issue #%d authored by the App has an invalid watcher identity: %w", issue.GetNumber(), identityErr)
 				}
-				if managedLabel {
-					snapshot, err := c.issueSnapshot(ctx, issue, true)
-					if err != nil {
-						return nil, fmt.Errorf("read comments for watcher issue #%d with an invalid identity marker: %w", issue.GetNumber(), err)
-					}
-					commentID, found, err := commentWorkflowID(snapshot.Comments, c.appLogin)
-					if err != nil {
-						return nil, fmt.Errorf("issue #%d has no unique workflow identity in its App-authored comments: %w", issue.GetNumber(), err)
-					}
-					if found && commentID != workflowID {
+				commentID, found, err := c.appCommentWorkflowID(ctx, issue)
+				if err != nil {
+					return nil, fmt.Errorf("recover workflow identity from comments for App-authored issue #%d: %w", issue.GetNumber(), err)
+				}
+				if found {
+					if commentID != workflowID {
 						continue
 					}
+					return nil, fmt.Errorf("issue #%d authored by the App has an invalid watcher identity: %w", issue.GetNumber(), identityErr)
 				}
 				if managedLabel {
 					return nil, fmt.Errorf("issue #%d authored by the App has an invalid watcher identity: %w", issue.GetNumber(), identityErr)
@@ -263,6 +257,14 @@ func (c *watcherClient) listManagedIssues(ctx context.Context, workflowID int64,
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Number < result[j].Number })
 	return result, nil
+}
+
+func (c *watcherClient) appCommentWorkflowID(ctx context.Context, issue *gh.Issue) (int64, bool, error) {
+	snapshot, err := c.issueSnapshot(ctx, issue, true)
+	if err != nil {
+		return 0, false, err
+	}
+	return commentWorkflowID(snapshot.Comments, c.appLogin)
 }
 
 // commentWorkflowID recovers only the stable workflow ID from validated App-authored markers.
