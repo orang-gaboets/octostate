@@ -208,7 +208,8 @@ func TestSafeActionResourceIDRedactsSensitiveIDsAndEscapesControls(t *testing.T)
 
 func TestExecutionTrackerOmitsResourceIDsForUnknownActionCategories(t *testing.T) {
 	trustedIDs := trustedActionResourceIDs{
-		gitopsplan.ActionResourceTypeOrganizationMember: {"ghp_sensitive": {}},
+		gitopsplan.ActionResourceTypeOrganizationMember:      {"ghp_sensitive": {}},
+		gitopsplan.ActionResourceType("private@example.com"): {"private-member": {}},
 	}
 	tracker := newExecutionTracker([]gitopsplan.Action{
 		{
