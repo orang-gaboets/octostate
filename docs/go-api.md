@@ -262,11 +262,12 @@ in redacted failure reports and partial results; this is a reporting
 placeholder, not a supported planner action category.
 Each outcome includes a safely formatted `ResourceID` only when it matches an
 identifier derived from the validated desired configuration or actual state
-supplied to that invocation, for the same resource type. IDs are omitted when
-they do not match or when the resource type or operation is unknown. Email
-invitation IDs are redacted as `email:<redacted>` and control characters are
-escaped. Other recognized IDs, including usernames and numeric invitation
-user IDs, remain visible for correlation with the current plan.
+supplied to that invocation, for the same resource type. The JSON `resource_id`
+field is always present and is an empty string when no matching ID is available
+or the resource type or operation is unknown. Any `email:`-prefixed ID is
+redacted as `email:<redacted>`, even for an unknown type or operation; control
+characters are escaped. Other recognized IDs, including usernames and numeric
+invitation user IDs, remain visible for correlation with the current plan.
 `FailureCause` contains one of `unauthorized`, `forbidden`, `not_found`,
 `validation_failed`, `rate_limited`, `canceled`, `deadline_exceeded`, `network`,
 or `other`; this safe classification does not change the conservative mutation
