@@ -49,9 +49,11 @@ const (
 )
 
 // ActionOutcome reports a safe summary of one action in the current execution
-// plan. ResourceID is included only when it matches a resource in the desired
-// or actual state and is formatted for safe diagnostics; email invite IDs are
-// redacted. Messages and field values are deliberately excluded.
+// plan. ResourceID is always present in JSON and contains a safely formatted
+// match from the desired or actual state for the same resource type, or is
+// empty when no safe ID is available. Any `email:`-prefixed ID is redacted even
+// when its action type or operation is unknown. Messages and field values are
+// deliberately excluded.
 type ActionOutcome struct {
 	PlanIndex      int                           `json:"plan_index"`
 	ResourceID     string                        `json:"resource_id"`
