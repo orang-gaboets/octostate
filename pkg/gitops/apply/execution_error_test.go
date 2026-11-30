@@ -207,6 +207,9 @@ func TestSafeActionResourceIDRedactsSensitiveIDsAndEscapesControls(t *testing.T)
 }
 
 func TestExecutionTrackerOmitsResourceIDsForUnknownActionCategories(t *testing.T) {
+	trustedIDs := trustedActionResourceIDs{
+		gitopsplan.ActionResourceTypeOrganizationMember: {"ghp_sensitive": {}},
+	}
 	tracker := newExecutionTracker([]gitopsplan.Action{
 		{
 			ResourceType: gitopsplan.ActionResourceTypeOrganizationMember,
@@ -223,7 +226,7 @@ func TestExecutionTrackerOmitsResourceIDsForUnknownActionCategories(t *testing.T
 			Operation:    gitopsplan.ActionOperationCreate,
 			ResourceID:   "email:hidden@example.com",
 		},
-	}, nil)
+	}, trustedIDs)
 
 	want := []string{"", "", "email:<redacted>"}
 	for index, resourceID := range want {
