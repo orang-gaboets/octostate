@@ -486,6 +486,92 @@ func TestReadAttemptLinksToAttemptOne(t *testing.T) {
 	}
 }
 
+func TestCreateIssueAcceptsAmbiguousWriteWhenReadbackMatches(t *testing.T) {
+	t.Parallel()
+
+	change := watcher.IssueChange{
+		WorkflowID: 7, WorkflowName: "CI", Title: "ci(actions): investigate CI workflow failures on main",
+		Body:      `<!-- actions-watcher:v1 repo_id=42 workflow_id=7 workflow_name="CI" -->`,
+		AddLabels: []string{watcher.ManagedLabel, watcher.FailingLabel},
+	}
+	labels := []string{watcher.ManagedLabel, watcher.FailingLabel}
+	issueReads := 0
+	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		switch {
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues" && r.Method == http.MethodGet:
+			issueReads++
+			if issueReads == 1 {
+				return testResponse(r, http.StatusOK, `[]`)
+			}
+			return testResponse(r, http.StatusOK, `[`+testIssueJSON(change.Title, change.Body, "open", labels)+`]`)
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues" && r.Method == http.MethodPost:
+			return testResponse(r, http.StatusInternalServerError, `{"message":"response lost after the write"}`)
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12/comments" && r.Method == http.MethodGet:
+			return testResponse(r, http.StatusOK, `[]`)
+		default:
+			return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+		}
+	})
+	api := &watcherClient{
+		client: client, repo: watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"},
+		appLogin: expectedAppSlug + "[bot]",
+	}
+	created, err := api.createIssue(context.Background(), change, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.Number != 12 || issueReads != 2 {
+		t.Fatalf("created issue = %#v, issue-list reads=%d", created, issueReads)
+	}
+}
+
+func TestCreateIssueRejectsUncertainOrMismatchedReadback(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name     string
+		readback string
+	}{
+		{name: "readback fails", readback: "error"},
+		{name: "issue does not match request", readback: "mismatch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			change := watcher.IssueChange{
+				WorkflowID: 7, WorkflowName: "CI", Title: "ci(actions): investigate CI workflow failures on main",
+				Body:      `<!-- actions-watcher:v1 repo_id=42 workflow_id=7 workflow_name="CI" -->`,
+				AddLabels: []string{watcher.ManagedLabel, watcher.FailingLabel},
+			}
+			issueReads := 0
+			client := testGitHubClient(t, func(r *http.Request) *http.Response {
+				switch {
+				case r.URL.Path == "/repos/orang-gaboets/octostate/issues" && r.Method == http.MethodGet:
+					issueReads++
+					if issueReads == 1 {
+						return testResponse(r, http.StatusOK, `[]`)
+					}
+					if tc.readback == "error" {
+						return testResponse(r, http.StatusInternalServerError, `{"message":"readback unavailable"}`)
+					}
+					return testResponse(r, http.StatusOK, `[`+testIssueJSON("different title", change.Body, "open", []string{watcher.ManagedLabel, watcher.FailingLabel})+`]`)
+				case r.URL.Path == "/repos/orang-gaboets/octostate/issues" && r.Method == http.MethodPost:
+					return testResponse(r, http.StatusInternalServerError, `{"message":"write outcome is ambiguous"}`)
+				case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12/comments" && r.Method == http.MethodGet:
+					return testResponse(r, http.StatusOK, `[]`)
+				default:
+					return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+				}
+			})
+			api := &watcherClient{
+				client: client, repo: watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"},
+				appLogin: expectedAppSlug + "[bot]",
+			}
+			if _, err := api.createIssue(context.Background(), change, nil); err == nil {
+				t.Fatal("ambiguous issue creation was accepted without matching readback")
+			}
+		})
+	}
+}
+
 func TestPatchIssueAcceptsAmbiguousWriteWhenReadbackMatches(t *testing.T) {
 	t.Parallel()
 
