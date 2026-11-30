@@ -14,6 +14,27 @@ incident state stale. The watcher does not read or copy workflow logs. Failure
 comments contain the run link, attempt, commit SHA, and failed job names; job
 details are reported as unavailable if GitHub has already removed them.
 
+## Monitored workflows and exclusions
+
+The explicit workflow allowlist contains:
+
+| Workflow | Workflow file |
+| --- | --- |
+| CI | `.github/workflows/ci.yml` |
+| CodeQL Security | `.github/workflows/codeql.yml` |
+| Go vulnerability monitoring | `.github/workflows/govulncheck.yml` |
+| Go toolchain remediation | `.github/workflows/go-toolchain-remediation.yml` |
+| Release Please | `.github/workflows/release-please.yml` |
+| Contributor showcase | `.github/workflows/contributors.yml` |
+| Trusted Live Integration | `.github/workflows/live-integration.yml` |
+
+The watcher ignores the watcher workflow itself and any workflow outside this
+list. It also ignores pull request runs (including runs for pull requests
+targeting `main`), runs on branches other than `main`, source events other than
+`push`, `schedule`, or `workflow_dispatch`, and conclusions other than
+`success`, `failure`, `timed_out`, or `startup_failure`. In particular,
+`skipped`, `neutral`, and `cancelled` runs are not treated as recovery.
+
 ## Incident behavior
 
 - The first eligible failure creates an issue authored by the watcher App.
