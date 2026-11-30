@@ -445,7 +445,9 @@ When multiple typed causes are joined, classification precedence is canceled,
 deadline exceeded, rate limited, unauthorized, forbidden, not found,
 validation failed, network, then other. Rate limits take precedence over
 forbidden because GitHub reports rate limits with HTTP 403. This category does
-not change action outcome statuses. An error from an entered mutation remains
+not change action outcome statuses. `deadline_exceeded` also covers the GitHub
+HTTP client's per-request timeout (30 seconds by default), even when the caller
+did not set a context deadline. An error from an entered mutation remains
 uncertain, including for HTTP 4xx responses: the action is `outcome_unknown`
 when no earlier mutation was confirmed, or `partially_completed` when an
 earlier mutation succeeded.
