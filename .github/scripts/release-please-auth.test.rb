@@ -732,6 +732,57 @@ class ReleasePleaseAuthTest < Minitest::Test
     assert_operator steps.index("Validate retry inputs"), :<, steps.index("Generate GitHub App token")
   end
 
+  ADVANCED_MAIN = "fedcba9876543210fedcba9876543210fedcba98"
+
+  # Runs release resolution and the source-binding guard as one job would.
+  def resolve_and_guard(resolve_env, workflow_commit)
+    defaults = { "CREATED_TAG" => "", "CREATED_COMMIT" => "", "RETRY_TAG" => "", "RETRY_COMMIT" => "" }
+    resolved = run_step("Resolve release to package", defaults.merge(resolve_env))
+    assert_predicate resolved.fetch(:status), :success?, resolved.fetch(:stderr)
+    outputs = File.read(resolved.fetch(:output_path)).lines.to_h { |line| line.chomp.split("=", 2) }
+    return [outputs, nil] unless outputs["should_package"] == "true"
+
+    guard = run_step(
+      "Require the release commit to be the workflow commit",
+      { "RELEASE_COMMIT" => outputs.fetch("commit"), "WORKFLOW_COMMIT" => workflow_commit }
+    )
+    [outputs, guard]
+  end
+
+  def test_release_on_its_own_commit_passes_source_binding
+    _outputs, guard = resolve_and_guard({ "CREATED_TAG" => TAG, "CREATED_COMMIT" => COMMIT }, COMMIT)
+    assert_predicate guard.fetch(:status), :success?, guard.fetch(:stderr)
+  end
+
+  def test_delayed_ordinary_run_fails_closed_when_release_commit_is_older
+    _outputs, guard = resolve_and_guard({ "CREATED_TAG" => TAG, "CREATED_COMMIT" => COMMIT }, ADVANCED_MAIN)
+    refute_predicate guard.fetch(:status), :success?
+    assert_includes guard.fetch(:stderr), "is not the workflow commit #{ADVANCED_MAIN}"
+  end
+
+  def test_new_retry_dispatch_after_main_advances_fails_closed
+    _outputs, guard = resolve_and_guard({ "RETRY_TAG" => TAG, "RETRY_COMMIT" => COMMIT }, ADVANCED_MAIN)
+    refute_predicate guard.fetch(:status), :success?
+    assert_includes guard.fetch(:stderr), "release commit #{COMMIT} is not the workflow commit"
+  end
+
+  def test_retry_dispatch_before_main_advances_passes_source_binding
+    _outputs, guard = resolve_and_guard({ "RETRY_TAG" => TAG, "RETRY_COMMIT" => COMMIT }, COMMIT)
+    assert_predicate guard.fetch(:status), :success?, guard.fetch(:stderr)
+  end
+
+  # A rerun keeps the original github.sha and inputs. Once release-please has
+  # created the release, rerunning the push run resolves nothing to package.
+  def test_push_rerun_after_release_creation_packages_nothing
+    outputs, guard = resolve_and_guard({ "CREATED_TAG" => "", "CREATED_COMMIT" => "" }, COMMIT)
+    assert_equal "false", outputs.fetch("should_package")
+    assert_nil guard
+  end
+
+  def test_release_job_uses_release_environment
+    assert_equal "release", @workflow.fetch("jobs").fetch("release-please").fetch("environment")
+  end
+
   def test_retry_inputs_must_be_supplied_together
     tag_without_commit = run_step(
       "Validate retry inputs",

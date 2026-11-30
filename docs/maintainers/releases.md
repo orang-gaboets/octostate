@@ -57,6 +57,16 @@ Before uploading, the workflow also generates and verifies build provenance:
 - **Failure behavior:** any failure stops the job before upload and
   publication, and the draft Release stays unpublished. Workflow dispatch is
   accepted only from `main`.
+- **Credentials:** the job runs in the `release` environment, which only `main`
+  may deploy to and which holds the release App's private key. The dispatch
+  check in the workflow is defense in depth; the environment's branch
+  restriction is what keeps the key away from other branches. Releases stay
+  automatic: the environment has no required reviewers.
+
+Rollout of the environment: create `release` restricted to `main`, add the App
+key to it, merge the workflow change, confirm one release run, then delete the
+repository-level copy of the key. An environment secret takes precedence over
+a repository secret with the same name, so the order avoids a gap.
 
 The custom archives are named:
 
@@ -73,15 +83,33 @@ GitHub's generated source archives are not changed. Re-running packaging may
 replace assets only on the same verified release tag and cannot silently target
 another release.
 
-If a run fails after the draft Release exists, retry it from **Actions** using
-the `Release Please` workflow's `release_tag` and `release_commit` inputs. Set
-`release_tag` to the draft tag and `release_commit` to the commit that tag
-resolves to; both values are required so the workflow cannot package another
-commit. The retry runs on the current `main` commit, and the source-binding
-check above requires that commit to be the release commit. A retry therefore
-works only while `main` has not advanced past the release commit. Once it has,
-the retry fails before building, and recovering that release needs a
-maintainer decision. For example:
+### Recovering a failed release run
+
+A rerun keeps the original run's commit (`github.sha`) and inputs, and GitHub
+allows reruns for 30 days after the original run. A new dispatch runs on the
+current `main` commit. The source-binding check accepts only runs whose commit
+is the release commit, so recovery depends on where the run failed and whether
+`main` has moved:
+
+| Situation | Recovery |
+|---|---|
+| Failed before Release Please created the draft Release | Rerun the original run. It resolves the release normally. |
+| Failed after the draft exists, `main` still at the release commit | Dispatch a retry from `main` with `release_tag` and `release_commit` (below). |
+| A retry dispatch failed, release still a draft | Rerun that retry run. It keeps its inputs and commit. |
+| Failed after the draft exists, `main` has advanced | No supported recovery. A new retry fails before building. Needs a maintainer decision. |
+| Release already published | Not recoverable by the workflow. Retries require exactly one matching draft and fail closed. |
+
+Rerunning the original push run after the draft exists is not a recovery path.
+Release Please marks the release PR as tagged once it creates the release, so
+a rerun returns no new tag, resolves nothing to package, and succeeds without
+building. A delayed ordinary run whose Release Please result is older than its
+own commit fails the source-binding check. The workflow tests cover the
+resolution and guard steps for each case; Release Please's own rerun behavior
+still needs hosted confirmation.
+
+To retry, set `release_tag` to the draft tag and `release_commit` to the commit
+that tag resolves to; both are required so the workflow cannot package another
+commit:
 
 ```bash
 gh workflow run release-please.yml --ref main \

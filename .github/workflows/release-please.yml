@@ -32,6 +32,8 @@ permissions:
 jobs:
   release-please:
     runs-on: ubuntu-latest
+    # The release App key lives in this environment, which only main may use.
+    environment: release
     # Job-level permissions replace the workflow defaults. id-token and
     # attestations are needed only for build provenance, but GitHub grants
     # them to the whole job.
