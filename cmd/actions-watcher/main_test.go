@@ -357,22 +357,58 @@ func TestReadAttemptRequiresTrustedRunIdentityAndRepository(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
 		workflowID     int64
+		workflowName   string
+		workflowPath   string
 		branch         string
+		event          string
+		status         string
+		conclusion     string
+		repositoryID   int64
 		headRepository int64
 		wantEligible   bool
+		wantJobs       bool
 		wantErr        bool
 	}{
-		{name: "trusted failure", workflowID: 7, branch: "main", headRepository: 42, wantEligible: true},
+		{name: "trusted failure", workflowID: 7, branch: "main", headRepository: 42, wantEligible: true, wantJobs: true},
 		{name: "workflow ID mismatch", workflowID: 8, branch: "main", headRepository: 42, wantErr: true},
+		{name: "workflow name mismatch", workflowID: 7, workflowName: "Untrusted", branch: "main", headRepository: 42, wantErr: true},
+		{name: "workflow path mismatch", workflowID: 7, workflowPath: ".github/workflows/codeql.yml@refs/heads/main", branch: "main", headRepository: 42, wantErr: true},
+		{name: "repository mismatch", workflowID: 7, branch: "main", repositoryID: 43, headRepository: 42, wantErr: true},
 		{name: "fork source", workflowID: 7, branch: "main", headRepository: 43, wantErr: true},
 		{name: "untrusted branch", workflowID: 7, branch: "feature", headRepository: 42},
+		{name: "pull request source event", workflowID: 7, branch: "main", event: "pull_request", headRepository: 42},
+		{name: "incomplete run", workflowID: 7, branch: "main", status: "in_progress", headRepository: 42},
+		{name: "successful recovery", workflowID: 7, branch: "main", conclusion: "success", headRepository: 42, wantEligible: true},
+		{name: "skipped conclusion", workflowID: 7, branch: "main", conclusion: "skipped", headRepository: 42},
+		{name: "neutral conclusion", workflowID: 7, branch: "main", conclusion: "neutral", headRepository: 42},
+		{name: "cancelled conclusion", workflowID: 7, branch: "main", conclusion: "cancelled", headRepository: 42},
+		{name: "unknown conclusion", workflowID: 7, branch: "main", conclusion: "unexpected", headRepository: 42},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			jobsRequested := false
 			client := testGitHubClient(t, func(r *http.Request) *http.Response {
 				switch r.URL.Path {
 				case "/repos/orang-gaboets/octostate/actions/runs/51/attempts/2":
-					return testResponse(r, http.StatusOK, workflowRunPayload(tc.workflowID, tc.branch, tc.headRepository, 2))
+					payload := workflowRunPayload(tc.workflowID, tc.branch, tc.headRepository, 2)
+					if tc.workflowName != "" {
+						payload = strings.Replace(payload, `"name":"CI"`, fmt.Sprintf(`"name":%q`, tc.workflowName), 1)
+					}
+					if tc.workflowPath != "" {
+						payload = strings.Replace(payload, `"path":".github/workflows/ci.yml@refs/heads/main"`, fmt.Sprintf(`"path":%q`, tc.workflowPath), 1)
+					}
+					if tc.event != "" {
+						payload = strings.Replace(payload, `"event":"push"`, fmt.Sprintf(`"event":%q`, tc.event), 1)
+					}
+					if tc.status != "" {
+						payload = strings.Replace(payload, `"status":"completed"`, fmt.Sprintf(`"status":%q`, tc.status), 1)
+					}
+					if tc.conclusion != "" {
+						payload = strings.Replace(payload, `"conclusion":"failure"`, fmt.Sprintf(`"conclusion":%q`, tc.conclusion), 1)
+					}
+					if tc.repositoryID != 0 {
+						payload = strings.Replace(payload, `"repository":{"id":42`, fmt.Sprintf(`"repository":{"id":%d`, tc.repositoryID), 1)
+					}
+					return testResponse(r, http.StatusOK, payload)
 				case "/repos/orang-gaboets/octostate/actions/runs/51/attempts/2/jobs":
 					jobsRequested = true
 					return testResponse(r, http.StatusOK, `{"total_count":1,"jobs":[{"name":"test","conclusion":"failure"}]}`)
@@ -386,14 +422,20 @@ func TestReadAttemptRequiresTrustedRunIdentityAndRepository(t *testing.T) {
 				t.Fatalf("readAttempt error = %v, want error=%t", err, tc.wantErr)
 			}
 			if err != nil {
+				if jobsRequested {
+					t.Fatal("jobs were requested for an untrusted workflow run")
+				}
 				return
 			}
 			if eligible != tc.wantEligible {
 				t.Fatalf("eligible=%t, want %t", eligible, tc.wantEligible)
 			}
-			if tc.wantEligible {
-				if got.FailedJobs == nil || len(got.FailedJobs) != 1 || got.FailedJobs[0] != "test" || !jobsRequested {
-					t.Fatalf("attempt job evidence = %#v, jobs requested=%t", got.FailedJobs, jobsRequested)
+			if jobsRequested != tc.wantJobs {
+				t.Fatalf("jobs requested=%t, want %t", jobsRequested, tc.wantJobs)
+			}
+			if tc.wantJobs {
+				if got.FailedJobs == nil || len(got.FailedJobs) != 1 || got.FailedJobs[0] != "test" {
+					t.Fatalf("attempt job evidence = %#v", got.FailedJobs)
 				}
 				if got.HTMLURL != "https://github.com/orang-gaboets/octostate/actions/runs/51/attempts/2" {
 					t.Fatalf("attempt URL = %q", got.HTMLURL)
