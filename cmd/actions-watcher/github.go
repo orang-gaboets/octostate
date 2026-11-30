@@ -208,8 +208,7 @@ func (c *watcherClient) listManagedIssues(ctx context.Context, workflowID int64,
 				idHint, hasIDHint := workflowIDHint(c.repo, issue.GetBody())
 				matchesWorkflow := hasIDHint && idHint == workflowID
 				unidentifiedManagedIssue := managedLabel && !hasIDHint
-				unlabeledIssueMentionsWorkflow := !managedLabel && strings.Contains(issue.GetBody(), fmt.Sprintf("workflow_id=%d ", workflowID))
-				if matchesWorkflow || unidentifiedManagedIssue || unlabeledIssueMentionsWorkflow {
+				if matchesWorkflow || unidentifiedManagedIssue {
 					return nil, fmt.Errorf("issue #%d authored by the App has an invalid watcher identity: %w", issue.GetNumber(), identityErr)
 				}
 				continue
