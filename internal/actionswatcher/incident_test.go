@@ -79,6 +79,9 @@ func TestMonitoredWorkflowAllowlist(t *testing.T) {
 		"Contributor showcase":        ".github/workflows/contributors.yml",
 		"Trusted Live Integration":    ".github/workflows/live-integration.yml",
 	}
+	if len(monitoredWorkflowPaths) != len(want) {
+		t.Fatalf("monitored workflow allowlist has %d entries, want exactly %d", len(monitoredWorkflowPaths), len(want))
+	}
 	for name, path := range want {
 		if !IsMonitoredWorkflow(name) || WorkflowPath(name) != path {
 			t.Errorf("workflow %q path=%q, want %q", name, WorkflowPath(name), path)
