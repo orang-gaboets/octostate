@@ -197,68 +197,11 @@ func (c *watcherClient) listManagedIssues(ctx context.Context, workflowID int64,
 					break
 				}
 			}
-			if !strings.Contains(issue.GetBody(), "<!-- actions-watcher:v1 ") {
-				id, found, err := c.appCommentWorkflowID(ctx, issue)
-				if err != nil {
-					if found && id != workflowID {
-						continue
-					}
-					return nil, fmt.Errorf("recover workflow identity from comments for App-authored issue #%d: %w", issue.GetNumber(), err)
-				}
-				if !found {
-					if managedLabel {
-						return nil, fmt.Errorf("issue #%d is labeled as a watcher incident but has no recoverable workflow identity", issue.GetNumber())
-					}
-					continue
-				}
-				if id == workflowID {
-					return nil, fmt.Errorf("issue #%d belongs to workflow %d but has no identity marker", issue.GetNumber(), workflowID)
-				}
-				continue
+			matches, err := c.issueMatchesWorkflow(ctx, issue, workflowID, workflowName, managedLabel)
+			if err != nil {
+				return nil, err
 			}
-			id, name, identityErr := watcher.ParseIdentity(c.repo, issue.GetBody())
-			if identityErr != nil {
-				idHint, hasIDHint := workflowIDHint(c.repo, issue.GetBody())
-				if hasIDHint && idHint == workflowID {
-					return nil, fmt.Errorf("issue #%d authored by the App has an invalid watcher identity: %w", issue.GetNumber(), identityErr)
-				}
-				commentID, found, err := c.appCommentWorkflowID(ctx, issue)
-				if hasIDHint {
-					if err != nil {
-						if found && commentID == idHint {
-							continue
-						}
-						if found {
-							return nil, fmt.Errorf("issue #%d has conflicting body and comment workflow identities %d and %d", issue.GetNumber(), idHint, commentID)
-						}
-						return nil, fmt.Errorf("recover workflow identity from comments for App-authored issue #%d: %w", issue.GetNumber(), err)
-					}
-					if found && commentID != idHint {
-						return nil, fmt.Errorf("issue #%d has conflicting body and comment workflow identities %d and %d", issue.GetNumber(), idHint, commentID)
-					}
-					continue
-				}
-				if err != nil {
-					if found && commentID != workflowID {
-						continue
-					}
-					return nil, fmt.Errorf("recover workflow identity from comments for App-authored issue #%d: %w", issue.GetNumber(), err)
-				}
-				if found {
-					if commentID != workflowID {
-						continue
-					}
-					return nil, fmt.Errorf("issue #%d authored by the App has an invalid watcher identity: %w", issue.GetNumber(), identityErr)
-				}
-				if managedLabel {
-					return nil, fmt.Errorf("issue #%d authored by the App has an invalid watcher identity: %w", issue.GetNumber(), identityErr)
-				}
-				continue
-			}
-			if id != workflowID || name != workflowName {
-				if id == workflowID || name == workflowName {
-					return nil, fmt.Errorf("issue #%d has a mismatched watcher workflow identity", issue.GetNumber())
-				}
+			if !matches {
 				continue
 			}
 			snapshot, err := c.issueSnapshot(ctx, issue, issue.GetState() == "open")
@@ -275,6 +218,78 @@ func (c *watcherClient) listManagedIssues(ctx context.Context, workflowID int64,
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Number < result[j].Number })
 	return result, nil
+}
+
+func (c *watcherClient) issueMatchesWorkflow(ctx context.Context, issue *gh.Issue, workflowID int64, workflowName string, managedLabel bool) (bool, error) {
+	if !strings.Contains(issue.GetBody(), "<!-- actions-watcher:v1 ") {
+		id, found, err := c.appCommentWorkflowID(ctx, issue)
+		if err != nil {
+			if found && id != workflowID {
+				return false, nil
+			}
+			return false, fmt.Errorf("recover workflow identity from comments for App-authored issue #%d: %w", issue.GetNumber(), err)
+		}
+		if !found {
+			if managedLabel {
+				return false, fmt.Errorf("issue #%d is labeled as a watcher incident but has no recoverable workflow identity", issue.GetNumber())
+			}
+			return false, nil
+		}
+		if id == workflowID {
+			return false, fmt.Errorf("issue #%d belongs to workflow %d but has no identity marker", issue.GetNumber(), workflowID)
+		}
+		return false, nil
+	}
+	id, name, identityErr := watcher.ParseIdentity(c.repo, issue.GetBody())
+	if identityErr != nil {
+		return c.checkMalformedBodyIdentity(ctx, issue, workflowID, identityErr, managedLabel)
+	}
+	if id == workflowID && name == workflowName {
+		return true, nil
+	}
+	if id == workflowID || name == workflowName {
+		return false, fmt.Errorf("issue #%d has a mismatched watcher workflow identity", issue.GetNumber())
+	}
+	return false, nil
+}
+
+func (c *watcherClient) checkMalformedBodyIdentity(ctx context.Context, issue *gh.Issue, workflowID int64, identityErr error, managedLabel bool) (bool, error) {
+	idHint, hasIDHint := workflowIDHint(c.repo, issue.GetBody())
+	if hasIDHint && idHint == workflowID {
+		return false, fmt.Errorf("issue #%d authored by the App has an invalid watcher identity: %w", issue.GetNumber(), identityErr)
+	}
+	commentID, found, err := c.appCommentWorkflowID(ctx, issue)
+	if hasIDHint {
+		if err != nil {
+			if found && commentID == idHint {
+				return false, nil
+			}
+			if found {
+				return false, fmt.Errorf("issue #%d has conflicting body and comment workflow identities %d and %d", issue.GetNumber(), idHint, commentID)
+			}
+			return false, fmt.Errorf("recover workflow identity from comments for App-authored issue #%d: %w", issue.GetNumber(), err)
+		}
+		if found && commentID != idHint {
+			return false, fmt.Errorf("issue #%d has conflicting body and comment workflow identities %d and %d", issue.GetNumber(), idHint, commentID)
+		}
+		return false, nil
+	}
+	if err != nil {
+		if found && commentID != workflowID {
+			return false, nil
+		}
+		return false, fmt.Errorf("recover workflow identity from comments for App-authored issue #%d: %w", issue.GetNumber(), err)
+	}
+	if found {
+		if commentID != workflowID {
+			return false, nil
+		}
+		return false, fmt.Errorf("issue #%d authored by the App has an invalid watcher identity: %w", issue.GetNumber(), identityErr)
+	}
+	if managedLabel {
+		return false, fmt.Errorf("issue #%d authored by the App has an invalid watcher identity: %w", issue.GetNumber(), identityErr)
+	}
+	return false, nil
 }
 
 func (c *watcherClient) appCommentWorkflowID(ctx context.Context, issue *gh.Issue) (int64, bool, error) {
@@ -389,7 +404,7 @@ func commentWorkflowID(comments []watcher.CommentSnapshot, appLogin string) (int
 			}
 		}
 		if found && workflowID != candidateID {
-			return 0, false, errors.New("App-authored comments identify multiple workflows")
+			return 0, false, errors.New("app-authored comments identify multiple workflows")
 		}
 		workflowID, found = candidateID, true
 	}
