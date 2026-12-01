@@ -313,8 +313,15 @@ func commentWorkflowIDHint(comments []watcher.CommentSnapshot, appLogin string) 
 				}
 				marker := rest[index+len(prefix):]
 				end := strings.Index(marker, " -->")
+				next := ""
 				if end < 0 {
-					return 0, false
+					end = strings.IndexAny(marker, "\r\n")
+					if end < 0 {
+						end = len(marker)
+					}
+					next = marker[end:]
+				} else {
+					next = marker[end+len(" -->"):]
 				}
 				var candidate int64
 				candidateFound := false
@@ -333,7 +340,7 @@ func commentWorkflowIDHint(comments []watcher.CommentSnapshot, appLogin string) 
 					return 0, false
 				}
 				workflowID, found = candidate, true
-				rest = marker[end+len(" -->"):]
+				rest = next
 			}
 		}
 	}
