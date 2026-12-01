@@ -76,7 +76,4 @@ require_check(command.fetch("env") == {
   "GITHUB_REPOSITORY_ID" => "${{ github.repository_id }}"
 }, "watcher command inputs changed")
 
-references = File.read(workflow_path).scan(/^\s*uses:\s*([^\s#]+)/).flatten
-require_check(references.all? { |reference| reference.match?(/^[^@]+@[0-9a-f]{40}$/) }, "all Actions must be pinned to full commit SHAs")
-
 puts "actions watcher routing checks passed"

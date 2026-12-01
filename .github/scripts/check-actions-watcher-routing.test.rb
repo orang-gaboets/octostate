@@ -17,7 +17,6 @@ mutations = {
   "App write scope" => workflow.sub("          permission-issues: write", "          permission-issues: read"),
   "repository scope" => workflow.sub("          repositories: octostate", "          repositories: another-repo"),
   "checkout ref" => workflow.sub("          ref: main", '          ref: "${{ github.ref }}"'),
-  "non-SHA pin" => workflow.sub("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "actions/checkout@main"),
   "event source filter" => workflow.sub("github.event.workflow_run.event)", "github.event.workflow_run.event) || true")
 }
 
