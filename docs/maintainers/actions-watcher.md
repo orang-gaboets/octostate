@@ -116,14 +116,15 @@ The managed body is the persisted ordering state and is expected to remain
 App-authored. If its identity or state markers are edited into an invalid form,
 the watcher fails closed for the identifiable workflow until a maintainer
 repairs the incident. When the body identity is missing, a unique workflow ID
-in App-authored failure or recovery comments lets the watcher isolate the
-affected workflow; events for other workflows can continue. If comments contain
-malformed workflow markers, reconciliation fails closed for the workflow ID
-that can still be uniquely recovered; conflicting or unrecoverable IDs can
-affect all runs. If an App-authored issue has no recoverable identity and no
-`actions-watcher` label, it is ignored as unrelated; removing all watcher
-identity evidence from an incident can therefore allow a later failure to
-create a duplicate. A remaining watcher label without recoverable identity
+in an App-authored failure or recovery marker at the start of a comment line
+lets the watcher isolate the affected workflow; events for other workflows can
+continue. Marker-shaped text elsewhere in a comment is not trusted as identity.
+If comments contain malformed workflow markers, reconciliation fails closed
+for the workflow ID that can still be uniquely recovered; conflicting or
+unrecoverable IDs can affect all runs. An App-authored issue with no recoverable
+identity and no `actions-watcher` label is ignored as unrelated; removing all
+watcher identity evidence from an incident can therefore allow a later failure
+to create a duplicate. A remaining watcher label without recoverable identity
 fails closed because the issue cannot be safely assigned to one workflow. There
 is no external checkpoint or signed state store.
 

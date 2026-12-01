@@ -304,44 +304,41 @@ func commentWorkflowIDHint(comments []watcher.CommentSnapshot, appLogin string) 
 		if comment.AuthorLogin != appLogin {
 			continue
 		}
-		for _, prefix := range prefixes {
-			rest := comment.Body
-			for {
-				index := strings.Index(rest, prefix)
-				if index < 0 {
-					break
+		for _, line := range strings.Split(comment.Body, "\n") {
+			var prefix string
+			for _, candidate := range prefixes {
+				if !strings.Contains(line, candidate) {
+					continue
 				}
-				marker := rest[index+len(prefix):]
-				end := strings.Index(marker, " -->")
-				next := ""
-				if end < 0 {
-					end = strings.IndexAny(marker, "\r\n")
-					if end < 0 {
-						end = len(marker)
-					}
-					next = marker[end:]
-				} else {
-					next = marker[end+len(" -->"):]
-				}
-				var candidate int64
-				candidateFound := false
-				for _, field := range strings.Fields(marker[:end]) {
-					key, raw, ok := strings.Cut(field, "=")
-					if !ok || key != "workflow_id" {
-						continue
-					}
-					value, err := strconv.ParseInt(raw, 10, 64)
-					if err != nil || value <= 0 || (candidateFound && candidate != value) {
-						return 0, false
-					}
-					candidate, candidateFound = value, true
-				}
-				if !candidateFound || (found && workflowID != candidate) {
+				if !strings.HasPrefix(line, candidate) || strings.Count(line, candidate) != 1 || prefix != "" {
 					return 0, false
 				}
-				workflowID, found = candidate, true
-				rest = next
+				prefix = candidate
 			}
+			if prefix == "" {
+				continue
+			}
+			marker := strings.TrimPrefix(line, prefix)
+			if end := strings.Index(marker, " -->"); end >= 0 {
+				marker = marker[:end]
+			}
+			var candidate int64
+			candidateFound := false
+			for _, field := range strings.Fields(marker) {
+				key, raw, ok := strings.Cut(field, "=")
+				if !ok || key != "workflow_id" {
+					continue
+				}
+				value, err := strconv.ParseInt(raw, 10, 64)
+				if err != nil || value <= 0 || (candidateFound && candidate != value) {
+					return 0, false
+				}
+				candidate, candidateFound = value, true
+			}
+			if !candidateFound || (found && workflowID != candidate) {
+				return 0, false
+			}
+			workflowID, found = candidate, true
 		}
 	}
 	return workflowID, found
