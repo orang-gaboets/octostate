@@ -122,6 +122,9 @@ func TestListManagedIssuesRejectsManagedIssueWithoutIdentity(t *testing.T) {
 	t.Parallel()
 
 	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		if r.URL.Path == "/repos/orang-gaboets/octostate/issues/12/comments" {
+			return testResponse(r, http.StatusOK, `[]`)
+		}
 		if r.URL.Path != "/repos/orang-gaboets/octostate/issues" || r.Method != http.MethodGet {
 			return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
 		}
@@ -245,6 +248,9 @@ func TestListManagedIssuesRejectsManagedIssueWithMalformedIdentity(t *testing.T)
 	t.Parallel()
 
 	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		if r.URL.Path == "/repos/orang-gaboets/octostate/issues/12/comments" {
+			return testResponse(r, http.StatusOK, `[]`)
+		}
 		if r.URL.Path != "/repos/orang-gaboets/octostate/issues" || r.Method != http.MethodGet {
 			return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
 		}
@@ -266,6 +272,9 @@ func TestListManagedIssuesIgnoresMalformedIdentityForDifferentWorkflow(t *testin
 	t.Parallel()
 
 	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		if r.URL.Path == "/repos/orang-gaboets/octostate/issues/12/comments" {
+			return testResponse(r, http.StatusOK, `[]`)
+		}
 		if r.URL.Path != "/repos/orang-gaboets/octostate/issues" || r.Method != http.MethodGet {
 			return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
 		}
@@ -333,10 +342,35 @@ func TestListManagedIssuesIsolatesMalformedCommentByUniqueWorkflowID(t *testing.
 	}
 }
 
+func TestListManagedIssuesRejectsConflictingBodyAndCommentIdentity(t *testing.T) {
+	t.Parallel()
+
+	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		switch r.URL.Path {
+		case "/repos/orang-gaboets/octostate/issues":
+			return testResponse(r, http.StatusOK, `[{"number":12,"state":"open","title":"incident","body":"<!-- actions-watcher:v1 repo_id=42 workflow_id=8 workflow_name=CI -->","labels":[{"name":"actions-watcher"}],"user":{"login":"`+expectedAppSlug+`[bot]"}}]`)
+		case "/repos/orang-gaboets/octostate/issues/12/comments":
+			return testResponse(r, http.StatusOK, `[{"user":{"login":"`+expectedAppSlug+`[bot]"},"body":"failure evidence\n\n<!-- actions-watcher:failure:v1 workflow_id=7 run_id=51 attempt=1 -->"}]`)
+		default:
+			return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+		}
+	})
+	api := &watcherClient{
+		client: client, repo: watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"},
+		appLogin: expectedAppSlug + "[bot]",
+	}
+	if _, err := api.listManagedIssues(context.Background(), 7, "CI"); err == nil {
+		t.Fatal("conflicting body and comment workflow identities were ignored")
+	}
+}
+
 func TestListManagedIssuesDoesNotRouteByBodyTextOutsideMalformedIdentity(t *testing.T) {
 	t.Parallel()
 
 	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		if r.URL.Path == "/repos/orang-gaboets/octostate/issues/12/comments" {
+			return testResponse(r, http.StatusOK, `[]`)
+		}
 		if r.URL.Path != "/repos/orang-gaboets/octostate/issues" || r.Method != http.MethodGet {
 			return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
 		}

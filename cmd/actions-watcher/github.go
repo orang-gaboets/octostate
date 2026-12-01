@@ -219,13 +219,25 @@ func (c *watcherClient) listManagedIssues(ctx context.Context, workflowID int64,
 			id, name, identityErr := watcher.ParseIdentity(c.repo, issue.GetBody())
 			if identityErr != nil {
 				idHint, hasIDHint := workflowIDHint(c.repo, issue.GetBody())
-				if hasIDHint {
-					if idHint != workflowID {
-						continue
-					}
+				if hasIDHint && idHint == workflowID {
 					return nil, fmt.Errorf("issue #%d authored by the App has an invalid watcher identity: %w", issue.GetNumber(), identityErr)
 				}
 				commentID, found, err := c.appCommentWorkflowID(ctx, issue)
+				if hasIDHint {
+					if err != nil {
+						if found && commentID == idHint {
+							continue
+						}
+						if found {
+							return nil, fmt.Errorf("issue #%d has conflicting body and comment workflow identities %d and %d", issue.GetNumber(), idHint, commentID)
+						}
+						return nil, fmt.Errorf("recover workflow identity from comments for App-authored issue #%d: %w", issue.GetNumber(), err)
+					}
+					if found && commentID != idHint {
+						return nil, fmt.Errorf("issue #%d has conflicting body and comment workflow identities %d and %d", issue.GetNumber(), idHint, commentID)
+					}
+					continue
+				}
 				if err != nil {
 					if found && commentID != workflowID {
 						continue
