@@ -118,13 +118,14 @@ the watcher fails closed for the identifiable workflow until a maintainer
 repairs the incident. When the body identity is missing, a unique workflow ID
 in App-authored failure or recovery comments lets the watcher isolate the
 affected workflow; events for other workflows can continue. If comments contain
-malformed or conflicting workflow markers, reconciliation fails closed. If an
-App-authored issue has no recoverable identity and no `actions-watcher` label,
-it is ignored as unrelated; removing all watcher identity evidence from an
-incident can therefore allow a later failure to create a duplicate. A remaining
-watcher label without recoverable identity fails closed because the issue
-cannot be safely assigned to one workflow. There is no external checkpoint or
-signed state store.
+malformed workflow markers, reconciliation fails closed for the workflow ID
+that can still be uniquely recovered; conflicting or unrecoverable IDs can
+affect all runs. If an App-authored issue has no recoverable identity and no
+`actions-watcher` label, it is ignored as unrelated; removing all watcher
+identity evidence from an incident can therefore allow a later failure to
+create a duplicate. A remaining watcher label without recoverable identity
+fails closed because the issue cannot be safely assigned to one workflow. There
+is no external checkpoint or signed state store.
 
 When investigating a skipped or failed reconciliation, inspect the Actions
 Watcher run, the specific source workflow run and attempt, and the matching

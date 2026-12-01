@@ -200,6 +200,9 @@ func (c *watcherClient) listManagedIssues(ctx context.Context, workflowID int64,
 			if !strings.Contains(issue.GetBody(), "<!-- actions-watcher:v1 ") {
 				id, found, err := c.appCommentWorkflowID(ctx, issue)
 				if err != nil {
+					if found && id != workflowID {
+						continue
+					}
 					return nil, fmt.Errorf("recover workflow identity from comments for App-authored issue #%d: %w", issue.GetNumber(), err)
 				}
 				if !found {
@@ -224,6 +227,9 @@ func (c *watcherClient) listManagedIssues(ctx context.Context, workflowID int64,
 				}
 				commentID, found, err := c.appCommentWorkflowID(ctx, issue)
 				if err != nil {
+					if found && commentID != workflowID {
+						continue
+					}
 					return nil, fmt.Errorf("recover workflow identity from comments for App-authored issue #%d: %w", issue.GetNumber(), err)
 				}
 				if found {
@@ -264,7 +270,62 @@ func (c *watcherClient) appCommentWorkflowID(ctx context.Context, issue *gh.Issu
 	if err != nil {
 		return 0, false, err
 	}
-	return commentWorkflowID(snapshot.Comments, c.appLogin)
+	id, found, err := commentWorkflowID(snapshot.Comments, c.appLogin)
+	if err != nil {
+		if hint, ok := commentWorkflowIDHint(snapshot.Comments, c.appLogin); ok {
+			return hint, true, err
+		}
+	}
+	return id, found, err
+}
+
+// commentWorkflowIDHint recovers a unique workflow ID even when other marker fields are damaged.
+func commentWorkflowIDHint(comments []watcher.CommentSnapshot, appLogin string) (int64, bool) {
+	const (
+		failurePrefix  = "<!-- actions-watcher:failure:v1 "
+		recoveryPrefix = "<!-- actions-watcher:recovery:v1 "
+	)
+	prefixes := [...]string{failurePrefix, recoveryPrefix}
+	var workflowID int64
+	found := false
+	for _, comment := range comments {
+		if comment.AuthorLogin != appLogin {
+			continue
+		}
+		for _, prefix := range prefixes {
+			rest := comment.Body
+			for {
+				index := strings.Index(rest, prefix)
+				if index < 0 {
+					break
+				}
+				marker := rest[index+len(prefix):]
+				end := strings.Index(marker, " -->")
+				if end < 0 {
+					return 0, false
+				}
+				var candidate int64
+				candidateFound := false
+				for _, field := range strings.Fields(marker[:end]) {
+					key, raw, ok := strings.Cut(field, "=")
+					if !ok || key != "workflow_id" {
+						continue
+					}
+					value, err := strconv.ParseInt(raw, 10, 64)
+					if err != nil || value <= 0 || (candidateFound && candidate != value) {
+						return 0, false
+					}
+					candidate, candidateFound = value, true
+				}
+				if !candidateFound || (found && workflowID != candidate) {
+					return 0, false
+				}
+				workflowID, found = candidate, true
+				rest = marker[end+len(" -->"):]
+			}
+		}
+	}
+	return workflowID, found
 }
 
 // commentWorkflowID recovers only the stable workflow ID from validated App-authored markers.
