@@ -578,7 +578,7 @@ func (c *watcherClient) createIssue(ctx context.Context, change watcher.IssueCha
 	readback, readErr := c.listManagedIssues(ctx, change.WorkflowID, change.WorkflowName)
 	if readErr != nil {
 		if writeErr != nil {
-			return watcher.IssueSnapshot{}, fmt.Errorf("issue create outcome is uncertain (%v); readback failed: %w", writeErr, readErr)
+			return watcher.IssueSnapshot{}, uncertainWriteError("issue create", writeErr, readErr)
 		}
 		return watcher.IssueSnapshot{}, fmt.Errorf("read back created issue: %w", readErr)
 	}
@@ -633,7 +633,7 @@ func (c *watcherClient) ensureComments(ctx context.Context, issue watcher.IssueS
 		readback, readErr := c.getIssueSnapshot(ctx, current.Number)
 		if readErr != nil {
 			if writeErr != nil {
-				return watcher.IssueSnapshot{}, fmt.Errorf("comment outcome is uncertain (%v); readback failed: %w", writeErr, readErr)
+				return watcher.IssueSnapshot{}, uncertainWriteError("comment", writeErr, readErr)
 			}
 			return watcher.IssueSnapshot{}, fmt.Errorf("read back comment: %w", readErr)
 		}
@@ -677,7 +677,7 @@ func (c *watcherClient) patchIssue(ctx context.Context, current watcher.IssueSna
 	readback, readErr := c.getIssueSnapshot(ctx, current.Number)
 	if readErr != nil {
 		if writeErr != nil {
-			return fmt.Errorf("issue update outcome is uncertain (%v); readback failed: %w", writeErr, readErr)
+			return uncertainWriteError("issue update", writeErr, readErr)
 		}
 		return fmt.Errorf("read back issue update: %w", readErr)
 	}
@@ -723,6 +723,10 @@ func safeDiagnosticError(err error) string {
 		return message
 	}
 	return strings.Replace(wrappedText, responseText, message, 1)
+}
+
+func uncertainWriteError(operation string, writeErr, readErr error) error {
+	return fmt.Errorf("%s outcome is uncertain (%s); readback failed: %w", operation, safeDiagnosticError(writeErr), readErr)
 }
 
 func findIssueSnapshot(issues []watcher.IssueSnapshot, number int) (watcher.IssueSnapshot, bool) {

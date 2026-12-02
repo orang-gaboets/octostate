@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -1119,6 +1120,74 @@ func TestSafeDiagnosticErrorRedactsGitHubResponseDetails(t *testing.T) {
 	}
 }
 
+func TestCreateIssueRedactsBothErrorsForUncertainWrite(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name       string
+		writeError error
+		writeCode  int
+		readError  error
+		readCode   int
+	}{
+		{name: "API errors on write and readback", writeCode: http.StatusServiceUnavailable, readCode: http.StatusBadGateway},
+		{name: "API write and network readback", writeCode: http.StatusServiceUnavailable, readError: errors.New("readback network unavailable")},
+		{name: "network write and API readback", writeError: errors.New("write network unavailable"), readCode: http.StatusBadGateway},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issueReads := 0
+			transport := roundTripperWithErrorFunc(func(r *http.Request) (*http.Response, error) {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/repos/orang-gaboets/octostate/issues":
+					issueReads++
+					if issueReads == 1 {
+						return testResponse(r, http.StatusOK, `[]`), nil
+					}
+					if tc.readError != nil {
+						return nil, tc.readError
+					}
+					return testResponse(r, tc.readCode, `{"message":"READ_SENTINEL"}`), nil
+				case r.Method == http.MethodPost && r.URL.Path == "/repos/orang-gaboets/octostate/issues":
+					if tc.writeError != nil {
+						return nil, tc.writeError
+					}
+					return testResponse(r, tc.writeCode, `{"message":"WRITE_SENTINEL"}`), nil
+				default:
+					return testResponse(r, http.StatusNotFound, `{"message":"not found"}`), nil
+				}
+			})
+			client, err := gh.NewClient(
+				gh.WithHTTPClient(&http.Client{Transport: transport}),
+				gh.WithURLs(gh.Ptr("https://github.test/"), nil),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			api := &watcherClient{
+				client: client, repo: watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"},
+				appLogin: expectedAppSlug + "[bot]",
+			}
+			change := watcher.IssueChange{
+				WorkflowID: 7, WorkflowName: "CI", Title: "CI incident",
+				Body:      `<!-- actions-watcher:v1 repo_id=42 workflow_id=7 workflow_name="CI" -->`,
+				AddLabels: []string{watcher.ManagedLabel, watcher.FailingLabel},
+			}
+			_, err = api.createIssue(context.Background(), change, nil)
+			if err == nil {
+				t.Fatal("createIssue succeeded without a matching readback")
+			}
+
+			got := safeDiagnosticError(err)
+			if !strings.Contains(got, "issue create outcome is uncertain") || !strings.Contains(got, "readback failed") {
+				t.Fatalf("uncertain-write context missing from diagnostic: %q", got)
+			}
+			if strings.Contains(got, "SENTINEL") {
+				t.Fatalf("diagnostic exposed GitHub API response details: %q", got)
+			}
+		})
+	}
+}
+
 func TestCreateIssueAcceptsAmbiguousWriteWhenReadbackMatches(t *testing.T) {
 	t.Parallel()
 
@@ -1391,6 +1460,10 @@ func TestApplyChangeForLateFailureOnlyAddsComment(t *testing.T) {
 type roundTripperFunc func(*http.Request) *http.Response
 
 func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r), nil }
+
+type roundTripperWithErrorFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperWithErrorFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func testGitHubClient(t *testing.T, respond func(*http.Request) *http.Response) *gh.Client {
 	t.Helper()
