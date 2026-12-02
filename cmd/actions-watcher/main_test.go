@@ -518,6 +518,139 @@ func TestListManagedIssuesRejectsConflictingValidBodyStateAndCommentIdentity(t *
 	}
 }
 
+func TestListManagedIssuesRejectsBodyAndCommentConflictWhenStateIsInvalid(t *testing.T) {
+	t.Parallel()
+
+	repo := watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}
+	attempt := watcher.RunAttempt{
+		WorkflowID: 7, WorkflowName: "CI", RunID: 51, RunNumber: 51, Attempt: 1,
+		Event: "push", HeadBranch: "main", Conclusion: "failure", HeadSHA: "0123456789abcdef",
+		HTMLURL:     "https://github.com/orang-gaboets/octostate/actions/runs/51/attempts/1",
+		StartedAt:   time.Date(2026, time.December, 2, 10, 0, 0, 0, time.UTC),
+		CompletedAt: time.Date(2026, time.December, 2, 10, 1, 0, 0, time.UTC),
+	}
+	state := watcher.IncidentState{
+		WorkflowID: 7, WorkflowName: "CI", Status: watcher.StatusFailing,
+		FirstFailure: attempt, LatestFailure: attempt, Latest: attempt,
+	}
+	body, err := watcher.RenderBodyChecked(repo, state, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body = strings.Replace(body,
+		"<!-- actions-watcher:v1 repo_id=42 workflow_id=7 workflow_name=\"CI\" -->",
+		"<!-- actions-watcher:v1 repo_id=42 workflow_id=8 workflow_name=\"CodeQL Security\" -->", 1)
+	lines := strings.Split(body, "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(line, "<!-- actions-watcher:state:v1 ") {
+			lines[i] = "<!-- actions-watcher:state:v1 not-base64 -->"
+		}
+	}
+	body = strings.Join(lines, "\n")
+	issue, err := json.Marshal(map[string]any{
+		"number": 12, "state": "open", "title": "incident", "body": body,
+		"labels": []map[string]string{{"name": watcher.ManagedLabel}},
+		"user":   map[string]string{"login": expectedAppSlug + "[bot]"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		workflowID   int64
+		workflowName string
+		wantErr      bool
+	}{
+		{workflowID: 7, workflowName: "CI", wantErr: true},
+		{workflowID: 8, workflowName: "CodeQL Security", wantErr: true},
+		{workflowID: 9, workflowName: "Go vulnerability monitoring"},
+	} {
+		t.Run(tc.workflowName, func(t *testing.T) {
+			client := testGitHubClient(t, func(r *http.Request) *http.Response {
+				switch r.URL.Path {
+				case "/repos/orang-gaboets/octostate/issues":
+					return testResponse(r, http.StatusOK, "["+string(issue)+"]")
+				case "/repos/orang-gaboets/octostate/issues/12/comments":
+					return testResponse(r, http.StatusOK, `[{"user":{"login":"`+expectedAppSlug+`[bot]"},"body":"failure evidence\n\n<!-- actions-watcher:failure:v1 workflow_id=7 run_id=51 attempt=1 -->"}]`)
+				default:
+					return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+				}
+			})
+			api := &watcherClient{client: client, repo: repo, appLogin: expectedAppSlug + "[bot]"}
+			issues, err := api.listManagedIssues(context.Background(), tc.workflowID, tc.workflowName)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("listManagedIssues error = %v, want error=%t", err, tc.wantErr)
+			}
+			if !tc.wantErr && len(issues) != 0 {
+				t.Fatalf("unrelated workflow received incident candidates: %#v", issues)
+			}
+		})
+	}
+}
+
+func TestListManagedIssuesUsesValidStateToIsolateMissingBodyIdentity(t *testing.T) {
+	t.Parallel()
+
+	repo := watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}
+	attempt := watcher.RunAttempt{
+		WorkflowID: 7, WorkflowName: "CI", RunID: 51, RunNumber: 51, Attempt: 1,
+		Event: "push", HeadBranch: "main", Conclusion: "failure", HeadSHA: "0123456789abcdef",
+		HTMLURL:     "https://github.com/orang-gaboets/octostate/actions/runs/51/attempts/1",
+		StartedAt:   time.Date(2026, time.December, 2, 10, 0, 0, 0, time.UTC),
+		CompletedAt: time.Date(2026, time.December, 2, 10, 1, 0, 0, time.UTC),
+	}
+	state := watcher.IncidentState{
+		WorkflowID: 7, WorkflowName: "CI", Status: watcher.StatusFailing,
+		FirstFailure: attempt, LatestFailure: attempt, Latest: attempt,
+	}
+	body, err := watcher.RenderBodyChecked(repo, state, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body = strings.TrimPrefix(body, "<!-- actions-watcher:v1 repo_id=42 workflow_id=7 workflow_name=\"CI\" -->\n\n")
+	if _, err := watcher.ParseStateMarker(repo, body); err != nil {
+		t.Fatalf("test body does not contain valid managed state: %v", err)
+	}
+	issue, err := json.Marshal(map[string]any{
+		"number": 12, "state": "open", "title": "incident", "body": body,
+		"labels": []map[string]string{{"name": watcher.ManagedLabel}},
+		"user":   map[string]string{"login": expectedAppSlug + "[bot]"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		workflowID   int64
+		workflowName string
+		wantErr      bool
+	}{
+		{workflowID: 7, workflowName: "CI", wantErr: true},
+		{workflowID: 8, workflowName: "CodeQL Security"},
+	} {
+		t.Run(tc.workflowName, func(t *testing.T) {
+			client := testGitHubClient(t, func(r *http.Request) *http.Response {
+				switch r.URL.Path {
+				case "/repos/orang-gaboets/octostate/issues":
+					return testResponse(r, http.StatusOK, "["+string(issue)+"]")
+				case "/repos/orang-gaboets/octostate/issues/12/comments":
+					return testResponse(r, http.StatusOK, `[]`)
+				default:
+					return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+				}
+			})
+			api := &watcherClient{client: client, repo: repo, appLogin: expectedAppSlug + "[bot]"}
+			issues, err := api.listManagedIssues(context.Background(), tc.workflowID, tc.workflowName)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("listManagedIssues error = %v, want error=%t", err, tc.wantErr)
+			}
+			if !tc.wantErr && len(issues) != 0 {
+				t.Fatalf("unrelated workflow received incident candidates: %#v", issues)
+			}
+		})
+	}
+}
+
 func TestListManagedIssuesDoesNotRouteByBodyTextOutsideMalformedIdentity(t *testing.T) {
 	t.Parallel()
 
