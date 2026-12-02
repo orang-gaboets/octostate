@@ -756,9 +756,30 @@ func renderJobs(attempt RunAttempt) string {
 	sort.Strings(jobs)
 	values := make([]string, 0, len(jobs))
 	for _, job := range jobs {
-		values = append(values, "`"+escapeInline(job)+"`")
+		values = append(values, codeSpan(job))
 	}
 	return strings.Join(values, ", ")
+}
+
+func codeSpan(value string) string {
+	value = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(value)
+	longest, current := 0, 0
+	for i := 0; i < len(value); i++ {
+		if value[i] == '`' {
+			current++
+			if current > longest {
+				longest = current
+			}
+		} else {
+			current = 0
+		}
+	}
+	delimiter := strings.Repeat("`", longest+1)
+	if strings.HasPrefix(value, "`") || strings.HasSuffix(value, "`") ||
+		(len(value) > 0 && value[0] == ' ' && value[len(value)-1] == ' ') {
+		value = " " + value + " "
+	}
+	return delimiter + value + delimiter
 }
 
 func formatTime(value time.Time) string {

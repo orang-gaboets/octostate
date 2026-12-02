@@ -395,6 +395,33 @@ func TestHumanRecoveryMarkerCannotDeduplicateAppTransition(t *testing.T) {
 	}
 }
 
+func TestRenderJobsUsesMarkdownCodeSpansForSpecialNames(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		want string
+	}{
+		{name: "html and mention-like text", want: "`compile & <worker> @release-team`"},
+		{name: "embedded backticks", want: "``run `unit` tests``"},
+		{name: "leading backtick", want: "`` `starts with a tick ``"},
+		{name: "line break", want: "`first line second line`"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			job := map[string]string{
+				"html and mention-like text": "compile & <worker> @release-team",
+				"embedded backticks":         "run `unit` tests",
+				"leading backtick":           "`starts with a tick",
+				"line break":                 "first line\nsecond line",
+			}[tc.name]
+			got := renderJobs(RunAttempt{JobDataAvailable: true, FailedJobs: []string{job}})
+			if got != tc.want {
+				t.Fatalf("renderJobs() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestHumanCommentCannotDeduplicateAppFailureEvidence(t *testing.T) {
 	repo := RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}
 	failure := testAttempt(1, "failure", "2026-11-28T10:00:00Z")
