@@ -46,7 +46,7 @@ type commandResult struct {
 
 func main() {
 	if err := run(context.Background(), os.Getenv, os.Stdout, os.Stderr); err != nil {
-		fmt.Fprintf(os.Stderr, "actions-watcher: %v\n", err)
+		fmt.Fprintf(os.Stderr, "actions-watcher: %s\n", safeDiagnosticError(err))
 		os.Exit(1)
 	}
 }

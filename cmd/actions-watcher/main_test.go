@@ -936,6 +936,30 @@ func TestReadAttemptLinksToAttemptOne(t *testing.T) {
 	}
 }
 
+func TestSafeDiagnosticErrorRedactsGitHubResponseDetails(t *testing.T) {
+	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		if r.URL.Path != "/repos/orang-gaboets/octostate/actions/runs/51/attempts/1" {
+			return testResponse(r, http.StatusNotFound, `{"message":"unexpected request"}`)
+		}
+		return testResponse(r, http.StatusUnprocessableEntity, `{"message":"SENTINEL_API_MESSAGE","errors":[{"resource":"workflow run","field":"run_id","code":"custom","message":"SENTINEL_VALIDATION_DETAIL"}]}`)
+	})
+	api := &watcherClient{client: client, repo: watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}}
+	_, _, err := api.readAttempt(context.Background(), triggerEvent{RunID: 51, WorkflowID: 7, WorkflowName: "CI", Attempt: 1})
+	if err == nil || !strings.Contains(err.Error(), "SENTINEL_API_MESSAGE") {
+		t.Fatalf("mock did not produce the expected GitHub API error: %v", err)
+	}
+
+	got := safeDiagnosticError(err)
+	if strings.Contains(got, "SENTINEL") {
+		t.Fatalf("safe diagnostic exposed API response details: %q", got)
+	}
+	for _, want := range []string{"read workflow run 51 attempt 1", "HTTP status 422"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("safe diagnostic %q does not contain %q", got, want)
+		}
+	}
+}
+
 func TestCreateIssueAcceptsAmbiguousWriteWhenReadbackMatches(t *testing.T) {
 	t.Parallel()
 

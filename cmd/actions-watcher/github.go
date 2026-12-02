@@ -717,6 +717,23 @@ func statusCode(err error) int {
 	return 0
 }
 
+func safeDiagnosticError(err error) string {
+	var response *gh.ErrorResponse
+	if !errors.As(err, &response) || response == nil {
+		return err.Error()
+	}
+	message := "GitHub API request failed"
+	if status := statusCode(err); status > 0 {
+		message = fmt.Sprintf("GitHub API request failed with HTTP status %d", status)
+	}
+	responseText := response.Error()
+	wrappedText := err.Error()
+	if responseText == "" || !strings.Contains(wrappedText, responseText) {
+		return message
+	}
+	return strings.Replace(wrappedText, responseText, message, 1)
+}
+
 func findIssueSnapshot(issues []watcher.IssueSnapshot, number int) (watcher.IssueSnapshot, bool) {
 	for _, issue := range issues {
 		if issue.Number == number {
