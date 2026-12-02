@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	gh "github.com/google/go-github/v88/github"
 	watcher "github.com/orang-gaboets/octostate/internal/actionswatcher"
@@ -408,6 +409,75 @@ func TestListManagedIssuesRejectsConflictingBodyAndCommentIdentity(t *testing.T)
 	}
 	if _, err := api.listManagedIssues(context.Background(), 7, "CI"); err == nil {
 		t.Fatal("conflicting body and comment workflow identities were ignored")
+	}
+}
+
+func TestListManagedIssuesRejectsConflictingValidBodyStateAndCommentIdentity(t *testing.T) {
+	t.Parallel()
+
+	repo := watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}
+	attempt := watcher.RunAttempt{
+		WorkflowID: 7, WorkflowName: "CI", RunID: 51, RunNumber: 51, Attempt: 1,
+		Event: "push", HeadBranch: "main", Conclusion: "failure", HeadSHA: "0123456789abcdef",
+		HTMLURL:     "https://github.com/orang-gaboets/octostate/actions/runs/51/attempts/1",
+		StartedAt:   time.Date(2026, time.November, 28, 10, 0, 0, 0, time.UTC),
+		CompletedAt: time.Date(2026, time.November, 28, 10, 1, 0, 0, time.UTC),
+	}
+	state := watcher.IncidentState{
+		WorkflowID: 7, WorkflowName: "CI", Status: watcher.StatusFailing,
+		FirstFailure: attempt, LatestFailure: attempt, Latest: attempt,
+	}
+	body, err := watcher.RenderBodyChecked(repo, state, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body = strings.Replace(body,
+		"<!-- actions-watcher:v1 repo_id=42 workflow_id=7 workflow_name=\"CI\" -->",
+		"<!-- actions-watcher:v1 repo_id=42 workflow_id=8 workflow_name=\"CodeQL Security\" -->", 1)
+
+	for _, tc := range []struct {
+		name       string
+		workflowID int64
+		workflow   string
+		wantError  bool
+	}{
+		{name: "state and comment workflow", workflowID: 7, workflow: "CI", wantError: true},
+		{name: "body workflow", workflowID: 8, workflow: "CodeQL Security", wantError: true},
+		{name: "unrelated workflow", workflowID: 9, workflow: "Go vulnerability monitoring"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			commentsRequested := false
+			issue, err := json.Marshal(map[string]any{
+				"number": 12, "state": "open", "title": "incident", "body": body,
+				"labels": []map[string]string{{"name": watcher.ManagedLabel}},
+				"user":   map[string]string{"login": expectedAppSlug + "[bot]"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := testGitHubClient(t, func(r *http.Request) *http.Response {
+				switch r.URL.Path {
+				case "/repos/orang-gaboets/octostate/issues":
+					return testResponse(r, http.StatusOK, "["+string(issue)+"]")
+				case "/repos/orang-gaboets/octostate/issues/12/comments":
+					commentsRequested = true
+					return testResponse(r, http.StatusOK, `[{"user":{"login":"`+expectedAppSlug+`[bot]"},"body":"failure evidence\n\n<!-- actions-watcher:failure:v1 workflow_id=7 run_id=51 attempt=1 -->"}]`)
+				default:
+					return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+				}
+			})
+			api := &watcherClient{client: client, repo: repo, appLogin: expectedAppSlug + "[bot]"}
+			issues, err := api.listManagedIssues(context.Background(), tc.workflowID, tc.workflow)
+			if (err != nil) != tc.wantError {
+				t.Fatalf("listManagedIssues error = %v, wantError %t", err, tc.wantError)
+			}
+			if !commentsRequested {
+				t.Fatal("conflicting valid body and state identities were not checked against App-authored comments")
+			}
+			if !tc.wantError && len(issues) != 0 {
+				t.Fatalf("unrelated workflow received incident candidates: %#v", issues)
+			}
+		})
 	}
 }
 

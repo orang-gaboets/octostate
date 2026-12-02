@@ -244,6 +244,17 @@ func (c *watcherClient) issueMatchesWorkflow(ctx context.Context, issue *gh.Issu
 	if identityErr != nil {
 		return c.checkMalformedBodyIdentity(ctx, issue, workflowID, identityErr, managedLabel)
 	}
+	state, err := watcher.ParseStateMarker(c.repo, issue.GetBody())
+	if err == nil && (state.WorkflowID != id || state.WorkflowName != name) {
+		commentID, found, commentErr := c.appCommentWorkflowID(ctx, issue)
+		if commentErr != nil {
+			return false, fmt.Errorf("recover workflow identity from comments for App-authored issue #%d: %w", issue.GetNumber(), commentErr)
+		}
+		if id == workflowID || name == workflowName || state.WorkflowID == workflowID || state.WorkflowName == workflowName || (found && commentID == workflowID) {
+			return false, fmt.Errorf("issue #%d has conflicting watcher workflow identities", issue.GetNumber())
+		}
+		return false, nil
+	}
 	if id == workflowID && name == workflowName {
 		return true, nil
 	}

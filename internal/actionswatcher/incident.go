@@ -402,11 +402,23 @@ func ParseBody(repo RepositoryIdentity, body string) (IncidentState, error) {
 	if err != nil {
 		return IncidentState{}, err
 	}
+	state, err := ParseStateMarker(repo, body)
+	if err != nil {
+		return IncidentState{}, err
+	}
+	if state.WorkflowID != workflowID || state.WorkflowName != workflowName {
+		return IncidentState{}, errors.New("managed issue state does not match its identity")
+	}
+	return state, nil
+}
+
+// ParseStateMarker validates and returns the persisted state independently of the body identity.
+func ParseStateMarker(repo RepositoryIdentity, body string) (IncidentState, error) {
 	state, err := parseManagedState(body)
 	if err != nil {
 		return IncidentState{}, err
 	}
-	if err := validateIncidentState(repo, workflowID, workflowName, state); err != nil {
+	if err := validateIncidentState(repo, state.WorkflowID, state.WorkflowName, state); err != nil {
 		return IncidentState{}, err
 	}
 	return state, nil
