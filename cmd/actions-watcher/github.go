@@ -110,7 +110,7 @@ func (c *watcherClient) readAttempt(ctx context.Context, event triggerEvent) (wa
 	if run == nil {
 		return watcher.RunAttempt{}, false, errors.New("workflow run attempt response is empty")
 	}
-	if run.GetID() != event.RunID || run.GetRunAttempt() != event.Attempt || run.GetWorkflowID() != event.WorkflowID || run.GetName() != event.WorkflowName || run.GetPath() != watcher.WorkflowPath(event.WorkflowName)+"@main" {
+	if run.GetID() != event.RunID || run.GetRunAttempt() != event.Attempt || run.GetWorkflowID() != event.WorkflowID || run.GetName() != event.WorkflowName || run.GetPath() != watcher.WorkflowPath(event.WorkflowName) {
 		return watcher.RunAttempt{}, false, errors.New("workflow run event and API identity do not match")
 	}
 	if run.Repository == nil || run.Repository.GetID() != c.repo.ID || run.HeadRepository == nil || run.HeadRepository.GetID() != c.repo.ID {
