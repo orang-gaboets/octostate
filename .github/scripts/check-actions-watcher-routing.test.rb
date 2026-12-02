@@ -37,13 +37,15 @@ mutations.each do |name, changed|
   end
 end
 
-revisions = {
-  "checkout" => "3d3c42e5aac5ba805825da76410c181273ba90b1",
-  "setup-go" => "d8cbb8045d7f43706b9177cceb36c1f91a6644d5",
-  "App-token" => "f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc"
+actions = {
+  "checkout" => "actions/checkout",
+  "setup-go" => "actions/setup-go",
+  "App-token" => "actions/create-github-app-token"
 }
-revisions.each do |name, revision|
-  updated = workflow.sub(revision, "0123456789abcdef0123456789abcdef01234567")
+actions.each do |name, action|
+  revision = workflow[/#{Regexp.escape(action)}@([0-9a-f]{40})/, 1]
+  abort "could not find immutable #{name} revision" unless revision
+  updated = workflow.sub("#{action}@#{revision}", "#{action}@0123456789abcdef0123456789abcdef01234567")
   abort "could not prepare #{name} revision update" if updated == workflow
   Tempfile.create(["actions-watcher", ".yml"]) do |file|
     file.write(updated)
