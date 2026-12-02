@@ -482,11 +482,7 @@ func validateIncidentState(repo RepositoryIdentity, workflowID int64, workflowNa
 	if state.WorkflowID != workflowID || state.WorkflowName != workflowName || state.Status != StatusFailing && state.Status != StatusRecovered {
 		return errors.New("managed issue state does not match its identity")
 	}
-	if !validPersistedAttempt(repo, state.FirstFailure) || !IsFailureConclusion(state.FirstFailure.Conclusion) ||
-		!validPersistedAttempt(repo, state.LatestFailure) || !IsFailureConclusion(state.LatestFailure.Conclusion) ||
-		!validPersistedAttempt(repo, state.Latest) ||
-		state.FirstFailure.WorkflowID != workflowID || state.LatestFailure.WorkflowID != workflowID || state.Latest.WorkflowID != workflowID ||
-		state.FirstFailure.WorkflowName != workflowName || state.LatestFailure.WorkflowName != workflowName || state.Latest.WorkflowName != workflowName {
+	if !validIncidentAttemptCursors(repo, workflowID, workflowName, state) {
 		return errors.New("managed issue contains an invalid attempt cursor")
 	}
 	if !state.FirstFailure.JobDataAvailable && (len(state.FirstFailure.FailedJobs) > 0 || state.FirstFailure.FailedJobsTruncated) ||
@@ -503,6 +499,14 @@ func validateIncidentState(repo RepositoryIdentity, workflowID int64, workflowNa
 		return errors.New("managed issue has an invalid previous-incident number")
 	}
 	return nil
+}
+
+func validIncidentAttemptCursors(repo RepositoryIdentity, workflowID int64, workflowName string, state IncidentState) bool {
+	return validPersistedAttempt(repo, state.FirstFailure) && IsFailureConclusion(state.FirstFailure.Conclusion) &&
+		validPersistedAttempt(repo, state.LatestFailure) && IsFailureConclusion(state.LatestFailure.Conclusion) &&
+		validPersistedAttempt(repo, state.Latest) &&
+		state.FirstFailure.WorkflowID == workflowID && state.LatestFailure.WorkflowID == workflowID && state.Latest.WorkflowID == workflowID &&
+		state.FirstFailure.WorkflowName == workflowName && state.LatestFailure.WorkflowName == workflowName && state.Latest.WorkflowName == workflowName
 }
 
 // ParseIdentity returns the repository-scoped workflow identity from an issue body.
