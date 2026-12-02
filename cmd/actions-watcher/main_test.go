@@ -140,6 +140,64 @@ func TestListManagedIssuesFiltersByAppCreator(t *testing.T) {
 	}
 }
 
+func TestListManagedIssuesFindsIncidentOnSecondPage(t *testing.T) {
+	t.Parallel()
+
+	repo := watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}
+	issuePageRequests := 0
+	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		switch r.URL.Path {
+		case "/repos/orang-gaboets/octostate/issues":
+			issuePageRequests++
+			if r.URL.Query().Get("page") == "1" {
+				return testResponseWithNextPage(r, http.StatusOK, `[]`)
+			}
+			body := "<!-- actions-watcher:v1 repo_id=42 workflow_id=7 workflow_name=\"CI\" -->"
+			return testResponse(r, http.StatusOK, "["+testIssueJSON("Incident", body, "open", nil)+"]")
+		case "/repos/orang-gaboets/octostate/issues/12/comments":
+			return testResponse(r, http.StatusOK, `[]`)
+		default:
+			return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+		}
+	})
+	api := &watcherClient{client: client, repo: repo, appLogin: expectedAppSlug + "[bot]"}
+	issues, err := api.listManagedIssues(context.Background(), 7, "CI")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if issuePageRequests != 2 || len(issues) != 1 || issues[0].Number != 12 {
+		t.Fatalf("issue page requests=%d issues=%#v, want page-two incident #12", issuePageRequests, issues)
+	}
+}
+
+func TestListManagedIssuesUsesSecondPageCommentIdentity(t *testing.T) {
+	t.Parallel()
+
+	commentPages := 0
+	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		switch r.URL.Path {
+		case "/repos/orang-gaboets/octostate/issues":
+			return testResponse(r, http.StatusOK, `[ {"number":12,"state":"open","title":"incident","body":"identity marker was removed","labels":[{"name":"actions-watcher"}],"user":{"login":"`+expectedAppSlug+`[bot]"}} ]`)
+		case "/repos/orang-gaboets/octostate/issues/12/comments":
+			commentPages++
+			if r.URL.Query().Get("page") == "1" {
+				return testResponseWithNextPage(r, http.StatusOK, `[]`)
+			}
+			return testResponse(r, http.StatusOK, `[{"user":{"login":"`+expectedAppSlug+`[bot]"},"body":"failure evidence\n\n<!-- actions-watcher:failure:v1 workflow_id=7 run_id=51 attempt=1 -->"}]`)
+		default:
+			return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+		}
+	})
+	api := &watcherClient{
+		client: client, repo: watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"},
+		appLogin: expectedAppSlug + "[bot]",
+	}
+	issues, err := api.listManagedIssues(context.Background(), 8, "CodeQL Security")
+	if err != nil || len(issues) != 0 || commentPages != 2 {
+		t.Fatalf("listManagedIssues = (%#v, %v), comment pages=%d; want no incident and two comment pages", issues, err, commentPages)
+	}
+}
+
 func TestListManagedIssuesRejectsManagedIssueWithoutIdentity(t *testing.T) {
 	t.Parallel()
 
@@ -765,6 +823,29 @@ func TestVerifyInstallationTokenRepositoryScopeRejectsAdditionalRepositories(t *
 	}
 }
 
+func TestVerifyInstallationTokenRepositoryScopeChecksSecondPage(t *testing.T) {
+	t.Parallel()
+
+	pages := 0
+	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		if r.URL.Path != "/installation/repositories" {
+			return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+		}
+		pages++
+		if r.URL.Query().Get("page") == "1" {
+			return testResponseWithNextPage(r, http.StatusOK, `{"total_count":2,"repositories":[{"id":42,"full_name":"orang-gaboets/octostate"}]}`)
+		}
+		return testResponse(r, http.StatusOK, `{"repositories":[{"id":43,"full_name":"orang-gaboets/other"}]}`)
+	})
+	api := &watcherClient{
+		client: client, repo: watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"},
+		appLogin: expectedAppSlug + "[bot]",
+	}
+	if err := api.verifyInstallationTokenRepositoryScope(context.Background()); err == nil || pages != 2 {
+		t.Fatalf("repository scope error = %v, pages=%d; want error after both pages", err, pages)
+	}
+}
+
 func TestReadAttemptRequiresTrustedRunIdentityAndRepository(t *testing.T) {
 	t.Parallel()
 
@@ -1248,6 +1329,16 @@ func testResponse(request *http.Request, status int, body string) *http.Response
 		StatusCode: status, Header: http.Header{"Content-Type": []string{"application/json"}},
 		Body: io.NopCloser(strings.NewReader(body)), Request: request,
 	}
+}
+
+func testResponseWithNextPage(request *http.Request, status int, body string) *http.Response {
+	response := testResponse(request, status, body)
+	nextURL := *request.URL
+	query := nextURL.Query()
+	query.Set("page", "2")
+	nextURL.RawQuery = query.Encode()
+	response.Header.Set("Link", fmt.Sprintf("<%s>; rel=\"next\"", nextURL.String()))
+	return response
 }
 
 func testIssueJSON(title, body, state string, labels []string) string {
