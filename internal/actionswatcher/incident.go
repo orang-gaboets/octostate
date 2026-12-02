@@ -771,7 +771,7 @@ func renderJobs(attempt RunAttempt) string {
 	}
 	values := make([]string, 0, len(jobs))
 	for _, job := range jobs {
-		values = append(values, codeSpan(job))
+		values = append(values, codeSpan(escapeWatcherMarkerText(job)))
 	}
 	result := strings.Join(values, ", ")
 	if truncated {
@@ -818,6 +818,10 @@ func LimitFailedJobNames(names []string) ([]string, bool) {
 		limited = append(limited, job)
 	}
 	return limited, truncated
+}
+
+func escapeWatcherMarkerText(value string) string {
+	return strings.ReplaceAll(value, "<!-- actions-watcher:", "< !-- actions-watcher:")
 }
 
 func truncateUTF8(value string, maxBytes int) string {

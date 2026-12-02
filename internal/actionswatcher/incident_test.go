@@ -423,6 +423,52 @@ func TestRenderJobsUsesMarkdownCodeSpansForSpecialNames(t *testing.T) {
 	}
 }
 
+func TestRenderedJobMarkerTextDoesNotCorruptWatcherMetadata(t *testing.T) {
+	t.Parallel()
+
+	repo := RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}
+	failure := testAttempt(51, "failure", "2026-11-28T10:00:00Z")
+	failure.FailedJobs = []string{
+		"<!-- actions-watcher:failure:v1 workflow_id=7 run_id=51 attempt=1 -->",
+		managedEnd,
+	}
+	evidence := failureComment(failure)
+	if _, found, err := ParseCommentMarker(evidence.Body); err != nil || !found {
+		t.Fatalf("generated failure evidence marker = (found=%t, err=%v), want a valid marker", found, err)
+	}
+	state := IncidentState{
+		WorkflowID: 7, WorkflowName: "CI", Status: StatusFailing,
+		FirstFailure: failure, LatestFailure: failure, Latest: failure,
+	}
+	body, err := RenderBodyChecked(repo, state, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(body, managedEnd); got != 1 {
+		t.Fatalf("managed end marker count = %d, want exactly one", got)
+	}
+	if _, err := ParseBody(repo, body); err != nil {
+		t.Fatalf("generated issue body did not parse: %v", err)
+	}
+
+	issue := IssueSnapshot{
+		Number: 12, State: "open", AuthorLogin: "watcher[bot]", Title: incidentTitle("CI"), Body: body,
+		Labels:   []string{ManagedLabel, FailingLabel},
+		Comments: []CommentSnapshot{{ID: 1, AuthorLogin: "watcher[bot]", Body: evidence.Body}},
+	}
+	recovery := testAttempt(52, "success", "2026-11-28T11:00:00Z")
+	change, err := ReconcileEvent(repo, "watcher[bot]", recovery, []IssueSnapshot{issue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if change.Action != ActionUpdate || change.Status != StatusRecovered || len(change.Comments) != 1 || change.Comments[0].Marker != recoveryComment(recovery).Marker {
+		t.Fatalf("subsequent recovery was not reconciled: %#v", change)
+	}
+	if parsed, err := ParseBody(repo, change.Body); err != nil || parsed.Status != StatusRecovered {
+		t.Fatalf("recovered issue body = (%#v, %v), want parseable recovered state", parsed, err)
+	}
+}
+
 func TestRenderBodyBoundsFailedJobMetadata(t *testing.T) {
 	t.Parallel()
 
