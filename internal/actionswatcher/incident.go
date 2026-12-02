@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -48,20 +49,21 @@ type RepositoryIdentity struct {
 
 // RunAttempt is the trusted workflow run attempt used for ordering and evidence.
 type RunAttempt struct {
-	WorkflowID       int64     `json:"workflow_id"`
-	WorkflowName     string    `json:"workflow_name"`
-	RunID            int64     `json:"run_id"`
-	RunNumber        int       `json:"run_number"`
-	Attempt          int       `json:"attempt"`
-	Event            string    `json:"event"`
-	HeadBranch       string    `json:"head_branch"`
-	Conclusion       string    `json:"conclusion"`
-	HeadSHA          string    `json:"head_sha"`
-	HTMLURL          string    `json:"html_url"`
-	StartedAt        time.Time `json:"started_at"`
-	CompletedAt      time.Time `json:"completed_at"`
-	FailedJobs       []string  `json:"failed_jobs,omitempty"`
-	JobDataAvailable bool      `json:"job_data_available"`
+	WorkflowID          int64     `json:"workflow_id"`
+	WorkflowName        string    `json:"workflow_name"`
+	RunID               int64     `json:"run_id"`
+	RunNumber           int       `json:"run_number"`
+	Attempt             int       `json:"attempt"`
+	Event               string    `json:"event"`
+	HeadBranch          string    `json:"head_branch"`
+	Conclusion          string    `json:"conclusion"`
+	HeadSHA             string    `json:"head_sha"`
+	HTMLURL             string    `json:"html_url"`
+	StartedAt           time.Time `json:"started_at"`
+	CompletedAt         time.Time `json:"completed_at"`
+	FailedJobs          []string  `json:"failed_jobs,omitempty"`
+	FailedJobsTruncated bool      `json:"failed_jobs_truncated,omitempty"`
+	JobDataAvailable    bool      `json:"job_data_available"`
 }
 
 // CommentSnapshot contains the author and body needed to deduplicate App comments.
@@ -381,6 +383,14 @@ func managedIssuesForWorkflow(repo RepositoryIdentity, appLogin string, attempt 
 
 // RenderBodyChecked renders the managed region while preserving surrounding issue text.
 func RenderBodyChecked(repo RepositoryIdentity, state IncidentState, existing string) (string, error) {
+	state.Latest.FailedJobs = nil
+	state.Latest.FailedJobsTruncated = false
+	firstJobs, firstTruncated := LimitFailedJobNames(state.FirstFailure.FailedJobs)
+	state.FirstFailure.FailedJobs = firstJobs
+	state.FirstFailure.FailedJobsTruncated = state.FirstFailure.FailedJobsTruncated || firstTruncated
+	jobs, truncated := LimitFailedJobNames(state.LatestFailure.FailedJobs)
+	state.LatestFailure.FailedJobs = jobs
+	state.LatestFailure.FailedJobsTruncated = state.LatestFailure.FailedJobsTruncated || truncated
 	encoded, err := json.Marshal(state)
 	if err != nil {
 		return "", fmt.Errorf("encode incident state: %w", err)
@@ -479,8 +489,9 @@ func validateIncidentState(repo RepositoryIdentity, workflowID int64, workflowNa
 		state.FirstFailure.WorkflowName != workflowName || state.LatestFailure.WorkflowName != workflowName || state.Latest.WorkflowName != workflowName {
 		return errors.New("managed issue contains an invalid attempt cursor")
 	}
-	if !state.FirstFailure.JobDataAvailable && len(state.FirstFailure.FailedJobs) > 0 ||
-		!state.LatestFailure.JobDataAvailable && len(state.LatestFailure.FailedJobs) > 0 {
+	if !state.FirstFailure.JobDataAvailable && (len(state.FirstFailure.FailedJobs) > 0 || state.FirstFailure.FailedJobsTruncated) ||
+		!state.LatestFailure.JobDataAvailable && (len(state.LatestFailure.FailedJobs) > 0 || state.LatestFailure.FailedJobsTruncated) ||
+		!state.Latest.JobDataAvailable && (len(state.Latest.FailedJobs) > 0 || state.Latest.FailedJobsTruncated) {
 		return errors.New("managed issue contains failed-job names marked unavailable")
 	}
 	if attemptLess(state.LatestFailure, state.FirstFailure) || attemptLess(state.Latest, state.LatestFailure) ||
@@ -749,16 +760,68 @@ func renderJobs(attempt RunAttempt) string {
 	if !attempt.JobDataAvailable {
 		return "unavailable"
 	}
-	if len(attempt.FailedJobs) == 0 {
+	jobs, truncated := LimitFailedJobNames(attempt.FailedJobs)
+	truncated = truncated || attempt.FailedJobsTruncated
+	if len(jobs) == 0 && !truncated {
 		return "none reported"
 	}
-	jobs := append([]string(nil), attempt.FailedJobs...)
-	sort.Strings(jobs)
 	values := make([]string, 0, len(jobs))
 	for _, job := range jobs {
 		values = append(values, codeSpan(job))
 	}
-	return strings.Join(values, ", ")
+	result := strings.Join(values, ", ")
+	if truncated {
+		if result != "" {
+			result += "; "
+		}
+		result += "additional failed-job details omitted"
+	}
+	return result
+}
+
+const (
+	maxFailedJobNames     = 25
+	maxFailedJobNameBytes = 128
+)
+
+// LimitFailedJobNames bounds issue metadata and reports whether any name was omitted or shortened.
+func LimitFailedJobNames(names []string) ([]string, bool) {
+	jobs := make([]string, 0, len(names))
+	normalize := strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ")
+	for _, name := range names {
+		name = strings.ToValidUTF8(strings.TrimSpace(normalize.Replace(name)), "�")
+		if name != "" {
+			jobs = append(jobs, name)
+		}
+	}
+	sort.Strings(jobs)
+	limited := make([]string, 0, min(len(jobs), maxFailedJobNames))
+	truncated := false
+	previous := ""
+	for _, job := range jobs {
+		if job == previous {
+			continue
+		}
+		previous = job
+		if len(limited) == maxFailedJobNames {
+			truncated = true
+			break
+		}
+		if len(job) > maxFailedJobNameBytes {
+			job = truncateUTF8(job, maxFailedJobNameBytes-len("…")) + "…"
+			truncated = true
+		}
+		limited = append(limited, job)
+	}
+	return limited, truncated
+}
+
+func truncateUTF8(value string, maxBytes int) string {
+	value = value[:min(len(value), maxBytes)]
+	for !utf8.ValidString(value) {
+		value = value[:len(value)-1]
+	}
+	return value
 }
 
 func codeSpan(value string) string {

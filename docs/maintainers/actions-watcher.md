@@ -12,7 +12,12 @@ The watcher has no scheduled sweep, historical reconciliation, checkpoint, or
 archive process. A missed or expired GitHub event can therefore leave the
 incident state stale. The watcher does not read or copy workflow logs. Failure
 comments contain the run link, attempt, commit SHA, and failed job names; job
-details are reported as unavailable if GitHub has already removed them.
+details are reported as unavailable if GitHub has already removed them. To
+bound issue and comment size, the watcher includes at most 25 failed job names
+and limits each name to 128 UTF-8 bytes. It marks omitted or shortened job
+details explicitly. The issue body keeps this bounded metadata for the first
+and latest failure cursors so a missing first-failure comment can be retried;
+the latest-event cursor does not duplicate the job names.
 
 ## Monitored workflows and exclusions
 

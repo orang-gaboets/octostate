@@ -128,9 +128,10 @@ func (c *watcherClient) readAttempt(ctx context.Context, event triggerEvent) (wa
 		return watcher.RunAttempt{}, false, errors.New("workflow run attempt is missing valid timestamps or commit identity")
 	}
 	jobs := []string(nil)
+	jobsTruncated := false
 	jobDataAvailable := true
 	if watcher.IsFailureConclusion(conclusion) {
-		jobs, jobDataAvailable, err = c.listFailedJobs(ctx, event.RunID, event.Attempt)
+		jobs, jobDataAvailable, jobsTruncated, err = c.listFailedJobs(ctx, event.RunID, event.Attempt)
 		if err != nil {
 			return watcher.RunAttempt{}, false, fmt.Errorf("read failed jobs for run %d attempt %d: %w", event.RunID, event.Attempt, err)
 		}
@@ -140,22 +141,22 @@ func (c *watcherClient) readAttempt(ctx context.Context, event triggerEvent) (wa
 	return watcher.RunAttempt{
 		WorkflowID: run.GetWorkflowID(), WorkflowName: run.GetName(), RunID: run.GetID(), RunNumber: run.GetRunNumber(), Attempt: run.GetRunAttempt(),
 		Event: run.GetEvent(), HeadBranch: run.GetHeadBranch(), Conclusion: conclusion, HeadSHA: run.GetHeadSHA(), HTMLURL: htmlURL,
-		StartedAt: *started, CompletedAt: *completed, FailedJobs: jobs, JobDataAvailable: jobDataAvailable,
+		StartedAt: *started, CompletedAt: *completed, FailedJobs: jobs, FailedJobsTruncated: jobsTruncated, JobDataAvailable: jobDataAvailable,
 	}, true, nil
 }
 
-func (c *watcherClient) listFailedJobs(ctx context.Context, runID int64, attempt int) ([]string, bool, error) {
+func (c *watcherClient) listFailedJobs(ctx context.Context, runID int64, attempt int) ([]string, bool, bool, error) {
 	var names []string
 	for page := 1; ; {
 		jobs, resp, err := c.client.Actions.ListWorkflowJobsAttempt(ctx, c.repo.Owner, c.repo.Name, runID, int64(attempt), &gh.ListOptions{PerPage: apiPageSize, Page: page})
 		if err != nil {
 			if statusCode(err) == http.StatusNotFound || statusCode(err) == http.StatusGone {
-				return nil, false, nil
+				return nil, false, false, nil
 			}
-			return nil, false, err
+			return nil, false, false, err
 		}
 		if jobs == nil {
-			return nil, false, errors.New("workflow jobs response is empty")
+			return nil, false, false, errors.New("workflow jobs response is empty")
 		}
 		for _, job := range jobs.Jobs {
 			if job == nil || !watcher.IsFailureConclusion(job.GetConclusion()) {
@@ -173,7 +174,8 @@ func (c *watcherClient) listFailedJobs(ctx context.Context, runID int64, attempt
 		page = next
 	}
 	sort.Strings(names)
-	return compactStrings(names), true, nil
+	names, truncated := watcher.LimitFailedJobNames(compactStrings(names))
+	return names, true, truncated, nil
 }
 
 func (c *watcherClient) listManagedIssues(ctx context.Context, workflowID int64, workflowName string) ([]watcher.IssueSnapshot, error) {

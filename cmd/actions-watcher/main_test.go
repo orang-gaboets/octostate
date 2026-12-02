@@ -725,6 +725,41 @@ func TestReadAttemptMarksExpiredJobEvidenceUnavailable(t *testing.T) {
 	}
 }
 
+func TestReadAttemptBoundsFailedJobMetadata(t *testing.T) {
+	t.Parallel()
+
+	jobs := make([]map[string]string, 80)
+	for i := range jobs {
+		jobs[i] = map[string]string{"name": fmt.Sprintf("matrix job %03d %s", i, strings.Repeat("x", 500)), "conclusion": "failure"}
+	}
+	payload, err := json.Marshal(map[string]any{"total_count": len(jobs), "jobs": jobs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		if strings.HasSuffix(r.URL.Path, "/jobs") {
+			return testResponse(r, http.StatusOK, string(payload))
+		}
+		return testResponse(r, http.StatusOK, workflowRunPayload(7, "main", 42, 2))
+	})
+	api := &watcherClient{client: client, repo: watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}}
+	attempt, eligible, err := api.readAttempt(context.Background(), triggerEvent{RunID: 51, WorkflowID: 7, WorkflowName: "CI", Attempt: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !eligible || !attempt.JobDataAvailable || !attempt.FailedJobsTruncated {
+		t.Fatalf("attempt = %#v, eligible=%t, want available and truncated job evidence", attempt, eligible)
+	}
+	if len(attempt.FailedJobs) > 25 {
+		t.Fatalf("attempt retained %d job names, want at most 25", len(attempt.FailedJobs))
+	}
+	for _, name := range attempt.FailedJobs {
+		if len(name) > 128 {
+			t.Fatalf("attempt retained a %d-byte job name, want at most 128", len(name))
+		}
+	}
+}
+
 func TestReadAttemptLinksToAttemptOne(t *testing.T) {
 	t.Parallel()
 

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestReconcileEventRecordsLateFailureWithoutRegressingStatus(t *testing.T) {
@@ -419,6 +420,60 @@ func TestRenderJobsUsesMarkdownCodeSpansForSpecialNames(t *testing.T) {
 				t.Fatalf("renderJobs() = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestRenderBodyBoundsFailedJobMetadata(t *testing.T) {
+	t.Parallel()
+
+	attempt := testAttempt(51, "failure", "2026-11-28T10:00:00Z")
+	attempt.FailedJobs = make([]string, 80)
+	for i := range attempt.FailedJobs {
+		attempt.FailedJobs[i] = "matrix job " + strconv.Itoa(i) + " " + strings.Repeat("x", 500)
+	}
+	attempt.FailedJobs[0] = strings.Repeat("界", 250)
+	state := IncidentState{
+		WorkflowID: 7, WorkflowName: "CI", Status: StatusFailing,
+		FirstFailure: attempt, LatestFailure: attempt, Latest: attempt,
+	}
+	repo := RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}
+	body, err := RenderBodyChecked(repo, state, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(body) > 20_000 {
+		t.Fatalf("managed body grew to %d bytes for 80 failed jobs", len(body))
+	}
+	if !strings.Contains(body, "additional failed-job details omitted") {
+		t.Fatal("managed body did not indicate truncated job details")
+	}
+	parsed, err := ParseBody(repo, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.FirstFailure.FailedJobs) == 0 || len(parsed.Latest.FailedJobs) != 0 {
+		t.Fatal("first-failure evidence was not retained or was duplicated into the latest-event cursor")
+	}
+	if !parsed.FirstFailure.FailedJobsTruncated || len(parsed.FirstFailure.FailedJobs) > 25 {
+		t.Fatal("first-failure job metadata was not bounded for evidence retry")
+	}
+	if !parsed.LatestFailure.FailedJobsTruncated {
+		t.Fatal("persisted state did not record that failed-job details were truncated")
+	}
+	if len(parsed.LatestFailure.FailedJobs) > 25 {
+		t.Fatalf("persisted latest failure retained %d job names, want at most 25", len(parsed.LatestFailure.FailedJobs))
+	}
+	for _, job := range parsed.LatestFailure.FailedJobs {
+		if len(job) > 128 {
+			t.Fatalf("persisted job name has %d bytes, want at most 128", len(job))
+		}
+		if !utf8.ValidString(job) {
+			t.Fatalf("persisted job name is not valid UTF-8: %q", job)
+		}
+	}
+	comment := failureComment(attempt)
+	if len(comment.Body) > 6_000 || !strings.Contains(comment.Body, "additional failed-job details omitted") {
+		t.Fatalf("failure comment size or truncation notice is missing: size=%d", len(comment.Body))
 	}
 }
 
