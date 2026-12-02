@@ -119,6 +119,27 @@ func TestListManagedIssuesIgnoresUnrelatedAppAuthoredIssue(t *testing.T) {
 	}
 }
 
+func TestListManagedIssuesFiltersByAppCreator(t *testing.T) {
+	t.Parallel()
+
+	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		if r.URL.Path != "/repos/orang-gaboets/octostate/issues" {
+			return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+		}
+		if creator := r.URL.Query().Get("creator"); creator != expectedAppSlug+"[bot]" {
+			t.Errorf("issues creator filter = %q, want App login", creator)
+		}
+		return testResponse(r, http.StatusOK, `[]`)
+	})
+	api := &watcherClient{
+		client: client, repo: watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"},
+		appLogin: expectedAppSlug + "[bot]",
+	}
+	if issues, err := api.listManagedIssues(context.Background(), 7, "CI"); err != nil || len(issues) != 0 {
+		t.Fatalf("listManagedIssues returned %#v, %v; want no issues and no error", issues, err)
+	}
+}
+
 func TestListManagedIssuesRejectsManagedIssueWithoutIdentity(t *testing.T) {
 	t.Parallel()
 

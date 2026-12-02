@@ -183,7 +183,7 @@ func (c *watcherClient) listManagedIssues(ctx context.Context, workflowID int64,
 	var result []watcher.IssueSnapshot
 	for {
 		issues, resp, err := c.client.Issues.ListByRepo(ctx, c.repo.Owner, c.repo.Name, &gh.IssueListByRepoOptions{
-			State: "all", ListOptions: gh.ListOptions{PerPage: apiPageSize, Page: page},
+			State: "all", Creator: c.appLogin, ListOptions: gh.ListOptions{PerPage: apiPageSize, Page: page},
 		})
 		if err != nil {
 			return nil, err
