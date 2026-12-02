@@ -781,6 +781,22 @@ func TestListManagedIssuesRejectsPartiallyMatchingWatcherIdentity(t *testing.T) 
 func TestListManagedIssuesDoesNotFetchCommentsForClosedIncidents(t *testing.T) {
 	t.Parallel()
 
+	repo := watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}
+	attempt := watcher.RunAttempt{
+		WorkflowID: 7, WorkflowName: "CI", RunID: 51, RunNumber: 51, Attempt: 1,
+		Event: "push", HeadBranch: "main", Conclusion: "failure", HeadSHA: strings.Repeat("a", 40),
+		HTMLURL:     "https://github.com/orang-gaboets/octostate/actions/runs/51/attempts/1",
+		StartedAt:   time.Date(2026, time.November, 28, 10, 0, 0, 0, time.UTC),
+		CompletedAt: time.Date(2026, time.November, 28, 10, 1, 0, 0, time.UTC),
+	}
+	body, err := watcher.RenderBodyChecked(repo, watcher.IncidentState{
+		WorkflowID: 7, WorkflowName: "CI", Status: watcher.StatusFailing,
+		FirstFailure: attempt, LatestFailure: attempt, Latest: attempt,
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	commentReads := 0
 	client := testGitHubClient(t, func(r *http.Request) *http.Response {
 		if strings.HasSuffix(r.URL.Path, "/issues/12/comments") {
@@ -788,7 +804,16 @@ func TestListManagedIssuesDoesNotFetchCommentsForClosedIncidents(t *testing.T) {
 			return testResponse(r, http.StatusOK, `[]`)
 		}
 		if r.URL.Path == "/repos/orang-gaboets/octostate/issues" {
-			return testResponse(r, http.StatusOK, `[{"number":12,"state":"closed","closed_at":"2026-11-28T12:00:00Z","title":"old incident","body":"<!-- actions-watcher:v1 repo_id=42 workflow_id=7 workflow_name=\"CI\" -->","user":{"login":"`+expectedAppSlug+`[bot]"}}]`)
+			issue, err := json.Marshal(map[string]any{
+				"number": 12, "state": "closed", "closed_at": "2026-11-28T12:00:00Z",
+				"title": "old incident", "body": body,
+				"labels": []map[string]string{{"name": watcher.ManagedLabel}},
+				"user":   map[string]string{"login": expectedAppSlug + "[bot]"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return testResponse(r, http.StatusOK, "["+string(issue)+"]")
 		}
 		return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
 	})
@@ -802,6 +827,59 @@ func TestListManagedIssuesDoesNotFetchCommentsForClosedIncidents(t *testing.T) {
 	}
 	if len(issues) != 1 || issues[0].State != "closed" || commentReads != 0 {
 		t.Fatalf("issues=%#v comment reads=%d, want one closed incident without reading comments", issues, commentReads)
+	}
+}
+
+func TestListManagedIssuesRejectsConflictingIdentityOnDamagedClosedIncident(t *testing.T) {
+	t.Parallel()
+
+	repo := watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}
+	body := "<!-- actions-watcher:v1 repo_id=42 workflow_id=8 workflow_name=\"CodeQL Security\" -->\n" +
+		"<!-- actions-watcher:state:v1 not-base64 -->"
+	issue, err := json.Marshal(map[string]any{
+		"number": 12, "state": "closed", "closed_at": "2026-11-28T12:00:00Z",
+		"title": "old CI incident", "body": body,
+		"labels": []map[string]string{{"name": watcher.ManagedLabel}},
+		"user":   map[string]string{"login": expectedAppSlug + "[bot]"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name         string
+		workflowID   int64
+		workflowName string
+		wantErr      bool
+	}{
+		{name: "pre-closure CI replay", workflowID: 7, workflowName: "CI", wantErr: true},
+		{name: "unrelated workflow", workflowID: 9, workflowName: "Go vulnerability monitoring"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			commentReads := 0
+			client := testGitHubClient(t, func(r *http.Request) *http.Response {
+				switch r.URL.Path {
+				case "/repos/orang-gaboets/octostate/issues":
+					return testResponse(r, http.StatusOK, "["+string(issue)+"]")
+				case "/repos/orang-gaboets/octostate/issues/12/comments":
+					commentReads++
+					return testResponse(r, http.StatusOK, `[{"user":{"login":"`+expectedAppSlug+`[bot]"},"body":"failure evidence\n\n<!-- actions-watcher:failure:v1 workflow_id=7 run_id=51 attempt=1 -->"}]`)
+				default:
+					return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+				}
+			})
+			api := &watcherClient{client: client, repo: repo, appLogin: expectedAppSlug + "[bot]"}
+			issues, err := api.listManagedIssues(context.Background(), tc.workflowID, tc.workflowName)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("listManagedIssues error = %v, want error=%t", err, tc.wantErr)
+			}
+			if commentReads != 1 {
+				t.Fatalf("comment reads = %d, want 1 for damaged closed identity recovery", commentReads)
+			}
+			if !tc.wantErr && len(issues) != 0 {
+				t.Fatalf("unrelated workflow received incident candidates: %#v", issues)
+			}
+		})
 	}
 }
 

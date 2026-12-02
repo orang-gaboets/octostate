@@ -232,15 +232,6 @@ func (c *watcherClient) issueMatchesWorkflow(ctx context.Context, issue *gh.Issu
 		idHint, _ := workflowIDHint(c.repo, issue.GetBody())
 		return c.checkDamagedWorkflowIdentity(ctx, issue, workflowID, workflowName, idHint, "", identityErr, state, stateErr, managedLabel)
 	}
-	if stateErr != nil && issue.GetState() == "closed" {
-		if id == workflowID && name == workflowName {
-			return true, nil
-		}
-		if id == workflowID || name == workflowName {
-			return false, fmt.Errorf("issue #%d has a mismatched watcher workflow identity", issue.GetNumber())
-		}
-		return false, nil
-	}
 	if stateErr != nil || state.WorkflowID != id || state.WorkflowName != name {
 		return c.checkDamagedWorkflowIdentity(ctx, issue, workflowID, workflowName, id, name, nil, state, stateErr, managedLabel)
 	}
