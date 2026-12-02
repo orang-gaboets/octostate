@@ -1121,6 +1121,67 @@ func TestSafeDiagnosticErrorRedactsGitHubResponseDetails(t *testing.T) {
 	}
 }
 
+func TestSafeDiagnosticErrorRedactsSpecializedGitHubErrors(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name       string
+		status     int
+		body       string
+		header     string
+		headerVal  string
+		sentinel   string
+		wantStatus string
+		wantDetail string
+		wantError  func(error) bool
+	}{
+		{
+			name: "primary rate limit", status: http.StatusForbidden,
+			body: `{"message":"RATE_LIMIT_SENTINEL"}`, header: "X-RateLimit-Remaining", headerVal: "0",
+			sentinel: "RATE_LIMIT_SENTINEL", wantStatus: "403", wantDetail: "rate limit was reset",
+			wantError: func(err error) bool { var target *gh.RateLimitError; return errors.As(err, &target) },
+		},
+		{
+			name: "secondary rate limit", status: http.StatusForbidden,
+			body:   `{"message":"ABUSE_LIMIT_SENTINEL","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#secondary-rate-limits"}`,
+			header: "Retry-After", headerVal: "30", sentinel: "ABUSE_LIMIT_SENTINEL", wantStatus: "403", wantDetail: "retry after 30s",
+			wantError: func(err error) bool { var target *gh.AbuseRateLimitError; return errors.As(err, &target) },
+		},
+		{
+			name: "two factor authentication", status: http.StatusUnauthorized,
+			body: `{"message":"TWO_FACTOR_SENTINEL"}`, header: "X-GitHub-OTP", headerVal: "required; app",
+			sentinel: "TWO_FACTOR_SENTINEL", wantStatus: "401",
+			wantError: func(err error) bool { var target *gh.TwoFactorAuthError; return errors.As(err, &target) },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := testGitHubClient(t, func(r *http.Request) *http.Response {
+				response := testResponse(r, tc.status, tc.body)
+				response.Header.Set(tc.header, tc.headerVal)
+				return response
+			})
+			api := &watcherClient{client: client, repo: watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}}
+			_, _, err := api.readAttempt(context.Background(), triggerEvent{RunID: 51, WorkflowID: 7, WorkflowName: "CI", Attempt: 1})
+			if err == nil || !tc.wantError(err) {
+				t.Fatalf("mock did not produce expected %s error: %v", tc.name, err)
+			}
+
+			got := safeDiagnosticError(err)
+			if strings.Contains(got, tc.sentinel) {
+				t.Fatalf("safe diagnostic exposed API response details: %q", got)
+			}
+			for _, want := range []string{"read workflow run 51 attempt 1", tc.wantStatus} {
+				if !strings.Contains(got, want) {
+					t.Errorf("safe diagnostic %q does not contain %q", got, want)
+				}
+			}
+			if tc.wantDetail != "" && !strings.Contains(got, tc.wantDetail) {
+				t.Errorf("safe diagnostic %q does not contain %q", got, tc.wantDetail)
+			}
+		})
+	}
+}
+
 func TestCreateIssueRedactsBothErrorsForUncertainWrite(t *testing.T) {
 	t.Parallel()
 

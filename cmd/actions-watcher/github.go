@@ -710,12 +710,28 @@ func statusCode(err error) int {
 
 func safeDiagnosticError(err error) string {
 	var response *gh.ErrorResponse
-	if !errors.As(err, &response) || response == nil {
-		return err.Error()
+	if errors.As(err, &response) && response != nil {
+		return safeErrorResponseDiagnostic(err, response)
 	}
+	var twoFactor *gh.TwoFactorAuthError
+	if errors.As(err, &twoFactor) && twoFactor != nil {
+		return safeErrorResponseDiagnostic(err, (*gh.ErrorResponse)(twoFactor))
+	}
+	var rateLimit *gh.RateLimitError
+	if errors.As(err, &rateLimit) && rateLimit != nil {
+		return redactDiagnosticMessage(err, rateLimit.Message)
+	}
+	var abuseLimit *gh.AbuseRateLimitError
+	if errors.As(err, &abuseLimit) && abuseLimit != nil {
+		return redactDiagnosticMessage(err, abuseLimit.Message)
+	}
+	return err.Error()
+}
+
+func safeErrorResponseDiagnostic(err error, response *gh.ErrorResponse) string {
 	message := "GitHub API request failed"
-	if status := statusCode(err); status > 0 {
-		message = fmt.Sprintf("GitHub API request failed with HTTP status %d", status)
+	if response.Response != nil && response.Response.StatusCode > 0 {
+		message = fmt.Sprintf("GitHub API request failed with HTTP status %d", response.Response.StatusCode)
 	}
 	responseText := response.Error()
 	wrappedText := err.Error()
@@ -723,6 +739,13 @@ func safeDiagnosticError(err error) string {
 		return message
 	}
 	return strings.Replace(wrappedText, responseText, message, 1)
+}
+
+func redactDiagnosticMessage(err error, apiMessage string) string {
+	if apiMessage == "" {
+		return err.Error()
+	}
+	return strings.ReplaceAll(err.Error(), apiMessage, "GitHub API error")
 }
 
 func uncertainWriteError(operation string, writeErr, readErr error) error {
