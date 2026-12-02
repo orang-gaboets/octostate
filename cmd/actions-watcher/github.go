@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -173,8 +174,7 @@ func (c *watcherClient) listFailedJobs(ctx context.Context, runID int64, attempt
 		}
 		page = next
 	}
-	sort.Strings(names)
-	names, truncated := watcher.LimitFailedJobNames(compactStrings(names))
+	names, truncated := watcher.LimitFailedJobNames(names)
 	return names, true, truncated, nil
 }
 
@@ -707,19 +707,6 @@ func statusCode(err error) int {
 	return 0
 }
 
-func compactStrings(values []string) []string {
-	if len(values) < 2 {
-		return values
-	}
-	result := values[:1]
-	for _, value := range values[1:] {
-		if value != result[len(result)-1] {
-			result = append(result, value)
-		}
-	}
-	return result
-}
-
 func findIssueSnapshot(issues []watcher.IssueSnapshot, number int) (watcher.IssueSnapshot, bool) {
 	for _, issue := range issues {
 		if issue.Number == number {
@@ -759,10 +746,10 @@ func sameOptionalTime(left, right *time.Time) bool {
 }
 
 func sameLabels(left, right []string) bool {
-	a, b := append([]string(nil), left...), append([]string(nil), right...)
-	sort.Strings(a)
-	sort.Strings(b)
-	return reflect.DeepEqual(a, b)
+	a, b := slices.Clone(left), slices.Clone(right)
+	slices.Sort(a)
+	slices.Sort(b)
+	return slices.Equal(a, b)
 }
 
 func sameComments(left, right []watcher.CommentSnapshot) bool {

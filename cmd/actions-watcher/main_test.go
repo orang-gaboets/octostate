@@ -931,6 +931,20 @@ func TestPatchIssueAcceptsAmbiguousWriteWhenReadbackMatches(t *testing.T) {
 	}
 }
 
+func TestSameLabelsIgnoresOrderAndPreservesDuplicates(t *testing.T) {
+	t.Parallel()
+
+	if !sameLabels([]string{"triaged", "actions-watcher"}, []string{"actions-watcher", "triaged"}) {
+		t.Fatal("label order should not affect equality")
+	}
+	if sameLabels([]string{"actions-watcher", "actions-watcher"}, []string{"actions-watcher"}) {
+		t.Fatal("duplicate labels should still affect equality")
+	}
+	if !sameLabels(nil, []string{}) {
+		t.Fatal("nil and empty label sets should remain equivalent")
+	}
+}
+
 func TestPatchIssueRefusesIssueClosedDuringPreflight(t *testing.T) {
 	t.Parallel()
 
