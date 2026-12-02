@@ -257,9 +257,12 @@ func (c *watcherClient) checkDamagedWorkflowIdentity(ctx context.Context, issue 
 	if stateErr == nil {
 		identities = append(identities, issueWorkflowIdentity{id: state.WorkflowID, name: state.WorkflowName})
 	}
-	commentID, commentFound, commentErr := c.appCommentWorkflowID(ctx, issue)
+	commentID, commentFound, commentsRead, commentErr := c.appCommentWorkflowID(ctx, issue)
 	if commentFound {
 		identities = append(identities, issueWorkflowIdentity{id: commentID})
+	}
+	if !commentsRead {
+		return false, fmt.Errorf("recover workflow identity from comments for App-authored issue #%d: %w", issue.GetNumber(), commentErr)
 	}
 
 	matchesWorkflow := func(identity issueWorkflowIdentity) bool {
@@ -306,18 +309,18 @@ func (c *watcherClient) checkDamagedWorkflowIdentity(ctx context.Context, issue 
 	return false, nil
 }
 
-func (c *watcherClient) appCommentWorkflowID(ctx context.Context, issue *gh.Issue) (int64, bool, error) {
+func (c *watcherClient) appCommentWorkflowID(ctx context.Context, issue *gh.Issue) (int64, bool, bool, error) {
 	snapshot, err := c.issueSnapshot(ctx, issue, true)
 	if err != nil {
-		return 0, false, err
+		return 0, false, false, err
 	}
 	id, found, err := commentWorkflowID(snapshot.Comments, c.appLogin)
 	if err != nil {
 		if hint, ok := commentWorkflowIDHint(snapshot.Comments, c.appLogin); ok {
-			return hint, true, err
+			return hint, true, true, err
 		}
 	}
-	return id, found, err
+	return id, found, true, err
 }
 
 // commentWorkflowIDHint recovers a unique workflow ID even when other marker fields are damaged.

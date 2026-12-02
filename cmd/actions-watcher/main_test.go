@@ -884,6 +884,62 @@ func TestListManagedIssuesRejectsConflictingIdentityOnDamagedClosedIncident(t *t
 	}
 }
 
+func TestListManagedIssuesDistinguishesUnreadableAndMalformedRecoveryComments(t *testing.T) {
+	t.Parallel()
+
+	body := "<!-- actions-watcher:v1 repo_id=42 workflow_id=8 workflow_name=\"CodeQL Security\" -->\n" +
+		"<!-- actions-watcher:state:v1 not-base64 -->"
+	issue, err := json.Marshal(map[string]any{
+		"number": 12, "state": "open", "title": "damaged CodeQL incident", "body": body,
+		"labels": []map[string]string{{"name": watcher.ManagedLabel}},
+		"user":   map[string]string{"login": expectedAppSlug + "[bot]"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name       string
+		readFailed bool
+		wantErr    bool
+	}{
+		{name: "comment read failed", readFailed: true, wantErr: true},
+		{name: "retrieved malformed comment isolates another workflow"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			commentReads := 0
+			client := testGitHubClient(t, func(r *http.Request) *http.Response {
+				switch r.URL.Path {
+				case "/repos/orang-gaboets/octostate/issues":
+					return testResponse(r, http.StatusOK, "["+string(issue)+"]")
+				case "/repos/orang-gaboets/octostate/issues/12/comments":
+					commentReads++
+					if tc.readFailed {
+						return testResponse(r, http.StatusServiceUnavailable, `{"message":"comment history unavailable"}`)
+					}
+					return testResponse(r, http.StatusOK, `[{"user":{"login":"`+expectedAppSlug+`[bot]"},"body":"failure evidence\n\n<!-- actions-watcher:failure:v1 workflow_id=8 run_id=invalid attempt=1 -->"}]`)
+				default:
+					return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+				}
+			})
+			api := &watcherClient{
+				client: client, repo: watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"},
+				appLogin: expectedAppSlug + "[bot]",
+			}
+			issues, err := api.listManagedIssues(context.Background(), 7, "CI")
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("listManagedIssues error = %v, want error=%t", err, tc.wantErr)
+			}
+			if commentReads != 1 {
+				t.Fatalf("comment reads = %d, want 1", commentReads)
+			}
+			if !tc.wantErr && len(issues) != 0 {
+				t.Fatalf("unrelated workflow received incident candidates: %#v", issues)
+			}
+		})
+	}
+}
+
 func TestVerifyInstallationTokenRepositoryScopeRejectsAdditionalRepositories(t *testing.T) {
 	t.Parallel()
 
