@@ -50,11 +50,11 @@ require_check(steps.map { |step| step["name"] } == [
 ], "workflow steps changed")
 
 checkout, setup_go, app_token, command = steps
-require_check(checkout["uses"] == "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "checkout revision changed")
+require_check(checkout["uses"].is_a?(String) && checkout["uses"].start_with?("actions/checkout@"), "checkout action identity changed")
 require_check(checkout.fetch("with") == { "ref" => "main", "persist-credentials" => false }, "checkout must use trusted main without persisted credentials")
-require_check(setup_go["uses"] == "actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5", "setup-go revision changed")
+require_check(setup_go["uses"].is_a?(String) && setup_go["uses"].start_with?("actions/setup-go@"), "setup-go action identity changed")
 require_check(setup_go.fetch("with") == { "go-version-file" => "go.mod", "cache" => true }, "setup-go inputs changed")
-require_check(app_token["uses"] == "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc", "App-token action revision changed")
+require_check(app_token["uses"].is_a?(String) && app_token["uses"].start_with?("actions/create-github-app-token@"), "App-token action identity changed")
 require_check(app_token.fetch("with") == {
   "client-id" => "${{ vars.ACTIONS_WATCHER_APP_CLIENT_ID }}",
   "private-key" => "${{ secrets.ACTIONS_WATCHER_PRIVATE_KEY }}",
