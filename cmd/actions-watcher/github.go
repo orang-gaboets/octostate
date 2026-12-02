@@ -372,52 +372,23 @@ func commentWorkflowIDHint(comments []watcher.CommentSnapshot, appLogin string) 
 
 // commentWorkflowID recovers only the stable workflow ID from validated App-authored markers.
 func commentWorkflowID(comments []watcher.CommentSnapshot, appLogin string) (int64, bool, error) {
-	const (
-		failurePrefix  = "<!-- actions-watcher:failure:v1 "
-		recoveryPrefix = "<!-- actions-watcher:recovery:v1 "
-	)
-	prefixes := [...]string{failurePrefix, recoveryPrefix}
-	keys := [...]string{"workflow_id", "run_id", "attempt"}
 	var workflowID int64
 	found := false
 	for _, comment := range comments {
 		if comment.AuthorLogin != appLogin {
 			continue
 		}
-		var marker, markerPrefix string
-		for _, line := range strings.Split(comment.Body, "\n") {
-			for _, prefix := range prefixes {
-				if !strings.Contains(line, prefix) {
-					continue
-				}
-				if marker != "" || !strings.HasPrefix(line, prefix) || !strings.HasSuffix(line, " -->") {
-					return 0, false, errors.New("comment marker is malformed or duplicated")
-				}
-				marker, markerPrefix = line, prefix
-			}
+		marker, hasMarker, err := watcher.ParseCommentMarker(comment.Body)
+		if err != nil {
+			return 0, false, err
 		}
-		if marker == "" {
+		if !hasMarker {
 			continue
 		}
-		fields := strings.Fields(strings.TrimSuffix(strings.TrimPrefix(marker, markerPrefix), " -->"))
-		if len(fields) != 3 {
-			return 0, false, errors.New("comment marker has invalid run identity fields")
-		}
-		var candidateID int64
-		for i, field := range fields {
-			key, raw, ok := strings.Cut(field, "=")
-			value, err := strconv.ParseInt(raw, 10, 64)
-			if !ok || key != keys[i] || err != nil || value <= 0 {
-				return 0, false, errors.New("comment marker has invalid run identity fields")
-			}
-			if i == 0 {
-				candidateID = value
-			}
-		}
-		if found && workflowID != candidateID {
+		if found && workflowID != marker.WorkflowID {
 			return 0, false, errors.New("app-authored comments identify multiple workflows")
 		}
-		workflowID, found = candidateID, true
+		workflowID, found = marker.WorkflowID, true
 	}
 	return workflowID, found, nil
 }

@@ -122,6 +122,14 @@ type ManagedComment struct {
 	Body   string
 }
 
+// CommentMarker contains the identity encoded by an Actions Watcher comment marker.
+type CommentMarker struct {
+	Kind       string
+	WorkflowID int64
+	RunID      int64
+	Attempt    int
+}
+
 // IssueChange describes the single incident mutation planned for an event.
 type IssueChange struct {
 	Action              IssueAction
@@ -218,13 +226,14 @@ func updateOpenIssue(repo RepositoryIdentity, appLogin string, attempt RunAttemp
 	if issue.State != "open" || issue.AuthorLogin != appLogin {
 		return IssueChange{}, fmt.Errorf("incident #%d is not an open App-owned issue", issue.Number)
 	}
-	knownFailures, err := failureMarkers(issue.Comments, appLogin, attempt.WorkflowID)
+	knownFailures, knownRecoveries, err := commentEvidence(issue.Comments, appLogin, attempt.WorkflowID)
 	if err != nil {
-		return IssueChange{}, fmt.Errorf("read failure comments on issue #%d: %w", issue.Number, err)
+		return IssueChange{}, fmt.Errorf("read watcher comments on issue #%d: %w", issue.Number, err)
 	}
-	if attemptKey(state.FirstFailure) != attemptKey(attempt) && !knownFailures[failureMarker(state.FirstFailure)] {
-		change.Comments = append(change.Comments, failureComment(state.FirstFailure))
-		knownFailures[failureMarker(state.FirstFailure)] = true
+	if identityForAttempt(state.FirstFailure) != identityForAttempt(attempt) {
+		if _, ok := knownFailures[identityForAttempt(state.FirstFailure)]; !ok {
+			change.Comments = append(change.Comments, failureComment(state.FirstFailure))
+		}
 	}
 	if skip, diagnostic := appendFailureEvidence(&change, attempt, state, knownFailures); skip {
 		change.Diagnostic = diagnostic
@@ -241,7 +250,7 @@ func updateOpenIssue(repo RepositoryIdentity, appLogin string, attempt RunAttemp
 		return change, nil
 	}
 
-	state, transitions := advanceIncidentState(state, attempt, issue.Comments, appLogin)
+	state, transitions := advanceIncidentState(state, attempt, knownRecoveries)
 	change.Comments = append(change.Comments, transitions...)
 	change.Status = state.Status
 	change.Body, err = RenderBodyChecked(repo, state, issue.Body)
@@ -273,18 +282,21 @@ func previousClosureDiagnostic(repo RepositoryIdentity, appLogin string, attempt
 	return "", nil
 }
 
-func appendFailureEvidence(change *IssueChange, attempt RunAttempt, state IncidentState, knownFailures map[string]bool) (bool, string) {
-	if !IsFailureConclusion(attempt.Conclusion) || knownFailures[failureMarker(attempt)] {
+func appendFailureEvidence(change *IssueChange, attempt RunAttempt, state IncidentState, knownFailures map[attemptIdentity]struct{}) (bool, string) {
+	if !IsFailureConclusion(attempt.Conclusion) {
 		return false, ""
 	}
-	if attemptKey(state.FirstFailure) != attemptKey(attempt) && !attemptLess(state.FirstFailure, attempt) {
+	if _, ok := knownFailures[identityForAttempt(attempt)]; ok {
+		return false, ""
+	}
+	if identityForAttempt(state.FirstFailure) != identityForAttempt(attempt) && !attemptLess(state.FirstFailure, attempt) {
 		return true, "failure predates this incident; skipped evidence"
 	}
 	change.Comments = append(change.Comments, failureComment(attempt))
 	return false, ""
 }
 
-func advanceIncidentState(state IncidentState, attempt RunAttempt, comments []CommentSnapshot, appLogin string) (IncidentState, []ManagedComment) {
+func advanceIncidentState(state IncidentState, attempt RunAttempt, knownRecoveries map[attemptIdentity]struct{}) (IncidentState, []ManagedComment) {
 	state.Latest = attempt
 	if IsFailureConclusion(attempt.Conclusion) {
 		state.Status = StatusFailing
@@ -298,7 +310,7 @@ func advanceIncidentState(state IncidentState, attempt RunAttempt, comments []Co
 	}
 	state.Status = StatusRecovered
 	transition := recoveryComment(attempt)
-	if hasCommentMarker(comments, transition.Marker, appLogin) {
+	if _, ok := knownRecoveries[identityForAttempt(attempt)]; ok {
 		return state, nil
 	}
 	return state, []ManagedComment{transition}
@@ -567,35 +579,42 @@ func renderManaged(state IncidentState, marker string) string {
 	return b.String()
 }
 
-func failureMarkers(comments []CommentSnapshot, appLogin string, workflowID int64) (map[string]bool, error) {
-	markers := make(map[string]bool)
+func commentEvidence(comments []CommentSnapshot, appLogin string, workflowID int64) (map[attemptIdentity]struct{}, map[attemptIdentity]struct{}, error) {
+	failures := make(map[attemptIdentity]struct{})
+	recoveries := make(map[attemptIdentity]struct{})
 	for _, comment := range comments {
-		if comment.AuthorLogin != appLogin || !strings.Contains(comment.Body, failurePrefix) {
+		if comment.AuthorLogin != appLogin {
 			continue
 		}
-		marker, err := commentMarker(comment.Body, failurePrefix)
+		marker, found, err := ParseCommentMarker(comment.Body)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		fields := strings.Fields(strings.TrimSuffix(strings.TrimPrefix(marker, failurePrefix), " -->"))
-		if len(fields) != 3 || fields[0] != fmt.Sprintf("workflow_id=%d", workflowID) {
-			return nil, errors.New("failure comment marker belongs to another workflow or is malformed")
+		if !found {
+			continue
 		}
-		seen := make(map[string]bool, 2)
-		for _, field := range fields[1:] {
-			key, raw, ok := strings.Cut(field, "=")
-			value, parseErr := strconv.ParseInt(raw, 10, 64)
-			if !ok || (key != "run_id" && key != "attempt") || seen[key] || parseErr != nil || value <= 0 {
-				return nil, errors.New("failure comment marker has an invalid run identity")
-			}
-			seen[key] = true
+		if marker.WorkflowID != workflowID {
+			return nil, nil, errors.New("comment marker belongs to another workflow")
 		}
-		if !seen["run_id"] || !seen["attempt"] {
-			return nil, errors.New("failure comment marker is missing run identity fields")
+		identity := attemptIdentity{WorkflowID: marker.WorkflowID, RunID: marker.RunID, Attempt: marker.Attempt}
+		switch marker.Kind {
+		case "failure":
+			failures[identity] = struct{}{}
+		case "recovery":
+			recoveries[identity] = struct{}{}
 		}
-		markers[marker] = true
 	}
-	return markers, nil
+	return failures, recoveries, nil
+}
+
+type attemptIdentity struct {
+	WorkflowID int64
+	RunID      int64
+	Attempt    int
+}
+
+func identityForAttempt(attempt RunAttempt) attemptIdentity {
+	return attemptIdentity{WorkflowID: attempt.WorkflowID, RunID: attempt.RunID, Attempt: attempt.Attempt}
 }
 
 func failureMarker(attempt RunAttempt) string {
@@ -617,30 +636,69 @@ func recoveryComment(attempt RunAttempt) ManagedComment {
 	return ManagedComment{Marker: marker, Body: body}
 }
 
-func commentMarker(body, prefix string) (string, error) {
-	var found string
+// ParseCommentMarker parses a single failure or recovery identity marker in a comment.
+func ParseCommentMarker(body string) (CommentMarker, bool, error) {
+	var found, prefix string
+	var kind string
 	for _, line := range strings.Split(body, "\n") {
-		if !strings.Contains(line, prefix) {
+		failure := strings.Contains(line, failurePrefix)
+		recovery := strings.Contains(line, recoveryPrefix)
+		if !failure && !recovery {
 			continue
 		}
-		if found != "" || !strings.HasPrefix(line, prefix) || !strings.HasSuffix(line, " -->") {
-			return "", errors.New("watcher comment marker is malformed or duplicated")
+		if found != "" || failure == recovery || !strings.HasSuffix(line, " -->") {
+			return CommentMarker{}, false, errors.New("watcher comment marker is malformed or duplicated")
+		}
+		if failure {
+			prefix, kind = failurePrefix, "failure"
+		} else {
+			prefix, kind = recoveryPrefix, "recovery"
+		}
+		if !strings.HasPrefix(line, prefix) || strings.Count(line, prefix) != 1 {
+			return CommentMarker{}, false, errors.New("watcher comment marker is malformed or duplicated")
 		}
 		found = line
 	}
 	if found == "" {
-		return "", errors.New("watcher comment marker is missing")
+		return CommentMarker{}, false, nil
 	}
-	return found, nil
-}
-
-func hasCommentMarker(comments []CommentSnapshot, marker, appLogin string) bool {
-	for _, comment := range comments {
-		if comment.AuthorLogin == appLogin && strings.Contains(comment.Body, marker) {
-			return true
+	fields := strings.Fields(strings.TrimSuffix(strings.TrimPrefix(found, prefix), " -->"))
+	if len(fields) != 3 {
+		return CommentMarker{}, false, errors.New("watcher comment marker has invalid run identity fields")
+	}
+	marker := CommentMarker{Kind: kind}
+	seen := make(map[string]bool, 3)
+	for _, field := range fields {
+		key, raw, ok := strings.Cut(field, "=")
+		if !ok || seen[key] {
+			return CommentMarker{}, false, errors.New("watcher comment marker has invalid run identity fields")
+		}
+		seen[key] = true
+		switch key {
+		case "workflow_id", "run_id":
+			value, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || value <= 0 {
+				return CommentMarker{}, false, errors.New("watcher comment marker has invalid run identity fields")
+			}
+			if key == "workflow_id" {
+				marker.WorkflowID = value
+			} else {
+				marker.RunID = value
+			}
+		case "attempt":
+			value, err := strconv.Atoi(raw)
+			if err != nil || value <= 0 {
+				return CommentMarker{}, false, errors.New("watcher comment marker has invalid run identity fields")
+			}
+			marker.Attempt = value
+		default:
+			return CommentMarker{}, false, errors.New("watcher comment marker has invalid run identity fields")
 		}
 	}
-	return false
+	if marker.WorkflowID == 0 || marker.RunID == 0 || marker.Attempt == 0 {
+		return CommentMarker{}, false, errors.New("watcher comment marker is missing run identity fields")
+	}
+	return marker, true, nil
 }
 
 func desiredLabelDelta(labels []string, status IncidentStatus) (add, remove []string) {
@@ -713,10 +771,6 @@ func escapeInline(value string) string {
 	value = strings.ReplaceAll(value, "`", "\\`")
 	value = html.EscapeString(value)
 	return strings.ReplaceAll(value, "@", "&#64;")
-}
-
-func attemptKey(attempt RunAttempt) string {
-	return fmt.Sprintf("%d/%d/%d", attempt.WorkflowID, attempt.RunID, attempt.Attempt)
 }
 
 func findIssue(issues []IssueSnapshot, number int) (IssueSnapshot, bool) {

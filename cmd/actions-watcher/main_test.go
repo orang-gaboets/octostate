@@ -206,6 +206,22 @@ func TestListManagedIssuesRoutesIdentityFromAppAuthoredCommentMarkers(t *testing
 	}
 }
 
+func TestCommentWorkflowIDUsesNormalizedMarkers(t *testing.T) {
+	t.Parallel()
+
+	for _, body := range []string{
+		"<!-- actions-watcher:failure:v1 workflow_id=7 attempt=1 run_id=51 -->",
+		"<!-- actions-watcher:recovery:v1 attempt=01 workflow_id=007 run_id=051 -->",
+	} {
+		t.Run(body, func(t *testing.T) {
+			id, found, err := commentWorkflowID([]watcher.CommentSnapshot{{AuthorLogin: expectedAppSlug + "[bot]", Body: body}}, expectedAppSlug+"[bot]")
+			if err != nil || !found || id != 7 {
+				t.Fatalf("comment workflow identity = (%d, %t, %v), want (7, true, nil)", id, found, err)
+			}
+		})
+	}
+}
+
 func TestListManagedIssuesRoutesUnlabeledIssueFromAppAuthoredComments(t *testing.T) {
 	t.Parallel()
 

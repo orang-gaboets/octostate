@@ -258,8 +258,140 @@ func TestFailureMarkersRejectDuplicateIdentityFields(t *testing.T) {
 		AuthorLogin: "watcher[bot]",
 		Body:        "A failure.\n\n<!-- actions-watcher:failure:v1 workflow_id=7 run_id=5 run_id=6 -->",
 	}
-	if _, err := failureMarkers([]CommentSnapshot{comment}, "watcher[bot]", 7); err == nil {
+	if _, _, err := commentEvidence([]CommentSnapshot{comment}, "watcher[bot]", 7); err == nil {
 		t.Fatal("malformed duplicate run_id fields were accepted")
+	}
+}
+
+func TestReconcileEventDeduplicatesNormalizedFailureMarkers(t *testing.T) {
+	t.Parallel()
+
+	failure := testAttempt(51, "failure", "2026-11-28T10:00:00Z")
+	state := IncidentState{WorkflowID: 7, WorkflowName: "CI", Status: StatusFailing, FirstFailure: failure, Latest: failure, LatestFailure: failure}
+	body, err := RenderBodyChecked(RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}, state, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, marker := range []string{
+		"<!-- actions-watcher:failure:v1 workflow_id=7 attempt=1 run_id=51 -->",
+		"<!-- actions-watcher:failure:v1 workflow_id=007 run_id=051 attempt=01 -->",
+	} {
+		t.Run(marker, func(t *testing.T) {
+			issue := IssueSnapshot{
+				Number: 12, State: "open", AuthorLogin: "watcher[bot]", Body: body,
+				Labels:   []string{ManagedLabel, FailingLabel},
+				Comments: []CommentSnapshot{{ID: 1, AuthorLogin: "watcher[bot]", Body: "Failure evidence.\n\n" + marker}},
+			}
+			change, err := ReconcileEvent(RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}, "watcher[bot]", failure, []IssueSnapshot{issue})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if change.Action != ActionNoop || len(change.Comments) != 0 {
+				t.Fatalf("normalized duplicate failure produced a change: %#v", change)
+			}
+		})
+	}
+}
+
+func TestReconcileEventDeduplicatesNormalizedRecoveryMarkers(t *testing.T) {
+	t.Parallel()
+
+	first := testAttempt(51, "failure", "2026-11-28T10:00:00Z")
+	recovery := testAttempt(52, "success", "2026-11-28T11:00:00Z")
+	state := IncidentState{WorkflowID: 7, WorkflowName: "CI", Status: StatusFailing, FirstFailure: first, Latest: first, LatestFailure: first}
+	repo := RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}
+	body, err := RenderBodyChecked(repo, state, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := "<!-- actions-watcher:recovery:v1 attempt=01 workflow_id=007 run_id=052 -->"
+	issue := IssueSnapshot{
+		Number: 12, State: "open", AuthorLogin: "watcher[bot]", Body: body,
+		Labels: []string{ManagedLabel, FailingLabel},
+		Comments: []CommentSnapshot{
+			{ID: 1, AuthorLogin: "watcher[bot]", Body: failureComment(first).Body},
+			{ID: 2, AuthorLogin: "watcher[bot]", Body: "Observed a successful run.\n\n" + marker},
+		},
+	}
+	change, err := ReconcileEvent(repo, "watcher[bot]", recovery, []IssueSnapshot{issue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(change.Comments) != 0 {
+		t.Fatalf("normalized duplicate recovery produced a comment: %#v", change.Comments)
+	}
+}
+
+func TestReconcileEventRejectsMalformedAppRecoveryMarkers(t *testing.T) {
+	t.Parallel()
+
+	first := testAttempt(51, "failure", "2026-11-28T10:00:00Z")
+	recovery := testAttempt(52, "success", "2026-11-28T11:00:00Z")
+	state := IncidentState{WorkflowID: 7, WorkflowName: "CI", Status: StatusFailing, FirstFailure: first, Latest: first, LatestFailure: first}
+	repo := RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}
+	body, err := RenderBodyChecked(repo, state, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name           string
+		additionalBody string
+	}{
+		{
+			name:           "marker embedded in unrelated text",
+			additionalBody: "Copied marker: " + recoveryComment(recovery).Marker,
+		},
+		{
+			name:           "recovery marker from another workflow",
+			additionalBody: strings.Replace(recoveryComment(recovery).Marker, "workflow_id=7", "workflow_id=8", 1),
+		},
+		{
+			name:           "multiple markers in one comment",
+			additionalBody: failureComment(first).Marker + "\n" + recoveryComment(recovery).Marker,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issue := IssueSnapshot{
+				Number: 12, State: "open", AuthorLogin: "watcher[bot]", Body: body,
+				Labels: []string{ManagedLabel, FailingLabel},
+				Comments: []CommentSnapshot{
+					{ID: 1, AuthorLogin: "watcher[bot]", Body: failureComment(first).Body},
+					{ID: 2, AuthorLogin: "watcher[bot]", Body: "Evidence.\n\n" + tc.additionalBody},
+				},
+			}
+			if _, err := ReconcileEvent(repo, "watcher[bot]", recovery, []IssueSnapshot{issue}); err == nil {
+				t.Fatal("malformed App-authored recovery evidence was accepted")
+			}
+		})
+	}
+}
+
+func TestHumanRecoveryMarkerCannotDeduplicateAppTransition(t *testing.T) {
+	t.Parallel()
+
+	first := testAttempt(51, "failure", "2026-11-28T10:00:00Z")
+	recovery := testAttempt(52, "success", "2026-11-28T11:00:00Z")
+	state := IncidentState{WorkflowID: 7, WorkflowName: "CI", Status: StatusFailing, FirstFailure: first, Latest: first, LatestFailure: first}
+	repo := RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}
+	body, err := RenderBodyChecked(repo, state, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := IssueSnapshot{
+		Number: 12, State: "open", AuthorLogin: "watcher[bot]", Body: body,
+		Labels: []string{ManagedLabel, FailingLabel},
+		Comments: []CommentSnapshot{
+			{ID: 1, AuthorLogin: "watcher[bot]", Body: failureComment(first).Body},
+			{ID: 2, AuthorLogin: "maintainer", Body: recoveryComment(recovery).Body},
+		},
+	}
+	change, err := ReconcileEvent(repo, "watcher[bot]", recovery, []IssueSnapshot{issue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(change.Comments) != 1 || change.Comments[0].Marker != recoveryComment(recovery).Marker {
+		t.Fatalf("human-authored marker suppressed the App recovery transition: %#v", change.Comments)
 	}
 }
 
