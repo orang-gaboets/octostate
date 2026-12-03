@@ -92,7 +92,8 @@ Current collector concurrency limits:
 ### `pkg/gitops/apply`
 - Executes the supported executable subset of the plan
 - Keeps writes ordered and controlled
-- Reports unsupported `delete` / `remove` drift as skipped state
+- Reports unsupported `delete` / `remove` drift as skipped state (see
+  [Destructive reconciliation design](./destructive-reconciliation.md))
 - Distinguishes that intentionally unsupported drift from a desired
   `create` / `update` that planning determined cannot execute; callers can
   require the latter to be executable and receive a non-zero result otherwise
