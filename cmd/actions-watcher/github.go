@@ -249,6 +249,18 @@ type issueWorkflowIdentity struct {
 	name string
 }
 
+func hasConflictingWorkflowIdentities(identities []issueWorkflowIdentity) bool {
+	for i := range identities {
+		for j := i + 1; j < len(identities); j++ {
+			left, right := identities[i], identities[j]
+			if left.id != right.id || left.name != "" && right.name != "" && left.name != right.name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (c *watcherClient) checkDamagedWorkflowIdentity(ctx context.Context, issue *gh.Issue, workflowID int64, workflowName string, bodyID int64, bodyName string, bodyErr error, state watcher.IncidentState, stateErr error, managedLabel bool) (bool, error) {
 	identities := make([]issueWorkflowIdentity, 0, 3)
 	if bodyID > 0 {
@@ -272,15 +284,11 @@ func (c *watcherClient) checkDamagedWorkflowIdentity(ctx context.Context, issue 
 	for _, identity := range identities {
 		workflowAffected = workflowAffected || matchesWorkflow(identity)
 	}
-	for i := range identities {
-		for j := i + 1; j < len(identities); j++ {
-			if identities[i].id != identities[j].id || identities[i].name != "" && identities[j].name != "" && identities[i].name != identities[j].name {
-				if workflowAffected {
-					return false, fmt.Errorf("issue #%d has conflicting watcher workflow identities", issue.GetNumber())
-				}
-				return false, nil
-			}
+	if hasConflictingWorkflowIdentities(identities) {
+		if workflowAffected {
+			return false, fmt.Errorf("issue #%d has conflicting watcher workflow identities", issue.GetNumber())
 		}
+		return false, nil
 	}
 	if commentErr != nil {
 		if workflowAffected || len(identities) == 0 {
