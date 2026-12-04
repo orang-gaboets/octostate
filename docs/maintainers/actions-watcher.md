@@ -104,6 +104,15 @@ event can retry a missing first-failure comment because that attempt is stored
 in the incident body; evidence for another attempt can remain missing unless
 that attempt's event is replayed.
 
+The watcher does not monitor or notify on its own failed runs. Maintainers need
+to monitor the Actions Watcher run history because a failed handler is not
+automatically retried. If the watcher detects a maintainer edit to an incident's
+title, body, labels, or comments between its initial snapshot and pre-write
+re-read, it aborts that event rather than overwrite the edit. The event's status
+or evidence may remain incomplete until a later eligible event or maintainer
+follow-up. An edit after the pre-write re-read can still race with the mutation
+because the read and write are not atomic.
+
 When no incident is open, successful events do not persist a workflow cursor.
 A delayed failure newer than the last closed incident's latest attempt can
 therefore create an incident even if a newer success has already completed.
