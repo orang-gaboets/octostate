@@ -1,4 +1,5 @@
 name: CI
+# Temporary hosted verification marker; this test branch will be deleted.
 
 on:
   push:
