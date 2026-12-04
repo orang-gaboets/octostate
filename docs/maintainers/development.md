@@ -191,7 +191,7 @@ run and may download the tool and its dependencies. The baseline and mutation
 phase set `GOPROXY=off GONOPROXY=none` so missing modules fail instead of being
 downloaded. From the root of a clean disposable checkout, make sure the
 reviewed head's base ref is available and the package tests pass with module
-downloads disabled:
+downloads disabled.
 
 For an exact replay of PR #373, create a detached worktree at its reviewed head
 and use its recorded base commit:
@@ -210,64 +210,64 @@ temporary configuration so user or repository settings cannot change the
 selected operators or execution parameters.
 
 ```bash
-(
-  set -euo pipefail
-  unset OCTOSTATE_GITHUB_TOKEN GH_TOKEN GITHUB_TOKEN
-  tool_dir="$(mktemp -d)"
-  trap 'rm -rf "$tool_dir"' EXIT
-  for name in ${!GREMLINS_@}; do
-    unset "$name"
-  done
-  gremlins_config="$tool_dir/gremlins.yaml"
-  cat > "$gremlins_config" <<'EOF'
+bash <<'SH'
+set -euo pipefail
+unset OCTOSTATE_GITHUB_TOKEN GH_TOKEN GITHUB_TOKEN
+tool_dir="$(mktemp -d)"
+trap 'rm -rf "$tool_dir"' EXIT
+for name in ${!GREMLINS_@}; do
+  unset "$name"
+done
+gremlins_config="$tool_dir/gremlins.yaml"
+cat > "$gremlins_config" <<'EOF'
 unleash:
   workers: 2
   test-cpu: 0
   timeout-coefficient: 30
 EOF
-  GOBIN="$tool_dir" go install github.com/go-gremlins/gremlins/cmd/gremlins@v0.6.0
-  gremlins_bin="$tool_dir/gremlins"
-  base=origin/main
-  # For the PR #373 replay above, use its recorded base commit instead:
-  # base=7c84699e7f4194195f4cc6ad898c105e22542abb
-  env -u OCTOSTATE_GITHUB_TOKEN -u GH_TOKEN -u GITHUB_TOKEN GOPROXY=off \
-    GONOPROXY=none go test -count=1 ./pkg/gitops/plan ./pkg/gitops/diff ./pkg/gitops/apply ./internal/teamorigin
+GOBIN="$tool_dir" go install github.com/go-gremlins/gremlins/cmd/gremlins@v0.6.0
+gremlins_bin="$tool_dir/gremlins"
+base=origin/main
+# For the PR #373 replay above, use its recorded base commit instead:
+# base=7c84699e7f4194195f4cc6ad898c105e22542abb
+env -u OCTOSTATE_GITHUB_TOKEN -u GH_TOKEN -u GITHUB_TOKEN GOPROXY=off \
+  GONOPROXY=none go test -count=1 ./pkg/gitops/plan ./pkg/gitops/diff ./pkg/gitops/apply ./internal/teamorigin
 
-  results="$(mktemp -d)"
-  export GOPROXY=off GONOPROXY=none GOMAXPROCS=1
+results="$(mktemp -d)"
+export GOPROXY=off GONOPROXY=none GOMAXPROCS=1
 
-  # v0.6.0 needs package-relative paths and separate zero-context hunks to scan
-  # every changed line. Keep these Git settings in the environment rather than
-  # shared Git config.
-  export GIT_CONFIG_COUNT=3
-  export GIT_CONFIG_KEY_0=diff.relative
-  export GIT_CONFIG_VALUE_0=true
-  export GIT_CONFIG_KEY_1=diff.context
-  export GIT_CONFIG_VALUE_1=0
-  export GIT_CONFIG_KEY_2=diff.interHunkContext
-  export GIT_CONFIG_VALUE_2=0
+# v0.6.0 needs package-relative paths and separate zero-context hunks to scan
+# every changed line. Keep these Git settings in the environment rather than
+# shared Git config.
+export GIT_CONFIG_COUNT=3
+export GIT_CONFIG_KEY_0=diff.relative
+export GIT_CONFIG_VALUE_0=true
+export GIT_CONFIG_KEY_1=diff.context
+export GIT_CONFIG_VALUE_1=0
+export GIT_CONFIG_KEY_2=diff.interHunkContext
+export GIT_CONFIG_VALUE_2=0
 
-  for package in pkg/gitops/plan pkg/gitops/diff pkg/gitops/apply internal/teamorigin; do
-    if git diff --quiet --merge-base "$base" -- "$package"; then
-      printf 'Skipping %s: no changes against %s\n' "$package" "$base"
-      continue
-    else
-      diff_status=$?
-      if [ "$diff_status" -ne 1 ]; then
-        exit "$diff_status"
-      fi
+for package in pkg/gitops/plan pkg/gitops/diff pkg/gitops/apply internal/teamorigin; do
+  if git diff --quiet --merge-base "$base" -- "$package"; then
+    printf 'Skipping %s: no changes against %s\n' "$package" "$base"
+    continue
+  else
+    diff_status=$?
+    if [ "$diff_status" -ne 1 ]; then
+      exit "$diff_status"
     fi
-    name="${package##*/}"
-    (
-      cd "$package"
-      "$gremlins_bin" unleash --config "$gremlins_config" --dry-run \
-        --diff "$base" "$PWD"
-      "$gremlins_bin" unleash --config "$gremlins_config" --diff "$base" \
-        --output "$results/$name.json" "$PWD"
-    )
-  done
-  printf 'Gremlins results: %s\n' "$results"
-)
+  fi
+  name="${package##*/}"
+  (
+    cd "$package"
+    "$gremlins_bin" unleash --config "$gremlins_config" --dry-run \
+      --diff "$base" "$PWD"
+    "$gremlins_bin" unleash --config "$gremlins_config" --diff "$base" \
+      --output "$results/$name.json" "$PWD"
+  )
+done
+printf 'Gremlins results: %s\n' "$results"
+SH
 ```
 
 The loop skips packages with no diff because Gremlins v0.6.0 treats an empty
