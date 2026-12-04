@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The release process is managed by `release-please`, which updates this changelog
 when release pull requests are created and merged.
 
+## [1.4.0](https://github.com/orang-gaboets/octostate/compare/v1.3.0...v1.4.0) (2026-12-04)
+
+
+### Features
+
+* **gitops:** log collect, plan, preflight, and apply stages in verbose mode ([#388](https://github.com/orang-gaboets/octostate/issues/388)) ([3ec674e](https://github.com/orang-gaboets/octostate/commit/3ec674e9f896b8c74a197b4d0ecf35ba2e10572c))
+* **gitops:** preserve partial apply execution results on failure ([#394](https://github.com/orang-gaboets/octostate/issues/394)) ([2aa244d](https://github.com/orang-gaboets/octostate/commit/2aa244d5213a448a13bf4951dc28a9ebc3ad82a6))
+
+
+### Bug Fixes
+
+* **ci:** resolve draft releases by numeric ID ([#368](https://github.com/orang-gaboets/octostate/issues/368)) ([9af3187](https://github.com/orang-gaboets/octostate/commit/9af318772a85f223070644b8e1dc503ecd44010d))
+* **github:** omit raw response bodies from API error text ([#387](https://github.com/orang-gaboets/octostate/issues/387)) ([4323ee3](https://github.com/orang-gaboets/octostate/commit/4323ee315a81b40e5a7172db9e10a28fb9e35f2a))
+* **gitops:** preserve unknown team membership origin ([#373](https://github.com/orang-gaboets/octostate/issues/373)) ([cce3fe6](https://github.com/orang-gaboets/octostate/commit/cce3fe691f279c822835af61928b6b63c631b654))
+
 ## [1.3.0](https://github.com/orang-gaboets/octostate/compare/v1.2.0...v1.3.0) (2026-11-21)
 
 
