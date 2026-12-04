@@ -1,0 +1,99 @@
+# Team membership removal offline harness
+
+## Purpose and boundary
+
+The Phase 1 harness exercises membership-removal preflight, fail-stop behavior,
+result reporting, and an independently authorized reset using synthetic,
+versioned evidence. It is a local safety harness, not a live integration test or
+a production removal command. It does not contact GitHub, accept credential
+material, mint or refresh tokens, or infer that a live GitHub action is safe.
+
+The command accepts only a local `--manifest` path. The API host and numeric
+membership route are fixed in code. Every HTTP request is sent through an
+explicit in-memory transport that rejects other hosts, routes, and methods; no
+default HTTP transport is available as a fallback. The checked-in manifest
+contains synthetic IDs and approval receipts for the three independent
+credential cohorts: GitHub App with all repositories, GitHub App with selected
+repositories, and a classic PAT.
+
+The manifest is evidence for exercising the harness. Its synthetic approval
+receipts are not real approvals, and its credential fields do not contain
+tokens, keys, or secret values. Do not copy production or #247 evidence into
+this fixture. The parser rejects unknown fields, including unrecognized
+credential fields.
+
+## Run the offline fixture
+
+From the repository root:
+
+```bash
+go run ./cmd/team-membership-harness \
+  --manifest testdata/team-membership-harness/v1/manifest.json
+```
+
+The command writes a deterministic JSON report to stdout and diagnostics to
+stderr. It exits 0 when all cohort cases pass or are already verified absent,
+1 when the report includes an ineligible, unresolved, failed, or uncertain
+case, and 2 for invalid arguments, an unreadable or invalid manifest, or a
+report-write error. The report contains safe status and reason codes, not
+credential or authorization values.
+
+## Safety checks modeled
+
+Each case has a numeric organization, team, and user identity; a local
+allowlist; a complete membership listing; a targeted membership read; and an
+immediate pre-mutation revalidation record. A mutation is eligible only when
+the team is standalone and non-secret, visibility and pagination are complete,
+and the target is an active ordinary member with explicit
+`inherited: false`. Missing or null origin, incomplete visibility, conflicting
+reads, unknown external management, or changed revalidation evidence fails
+closed. Known external management, inherited membership, and elevated target
+roles are ineligible.
+
+The App cohorts bind the actual App and installation identities to pinned IDs,
+check the organization account, reject suspended installations, require
+effective `members: write`, enforce the repository selection, and require the
+same synthetic token reference at preflight and execution. The classic PAT
+case checks the pinned actor, verified organization role, SSO evidence, expiry,
+and the exact `write:org` scope ceiling. Every case must have enough credential
+and authorization runway to cover its synthetic operation window.
+
+The runner preflights the entire target batch before the first simulated
+mutation. It builds the numeric-ID route, refuses redirects, and stops on
+failed or uncertain outcomes without retries, alternate routes, or automatic
+cleanup. It verifies that the target was removed while the control membership
+was preserved, checks the repeated preflight as a no-op, and restores only
+under the separate synthetic reset authorization. A complete, consistent
+absence is reported as satisfied without a DELETE; a generic 404 or incomplete
+view remains unresolved.
+
+The transport can simulate 403, SSO-required 403, generic 404, redirect, 422,
+429, malformed response, and timeout before or after a synthetic commit. These
+results describe only the offline model. In particular, an `offline_http_403`
+or `offline_sso_required` result does not establish GitHub synchronization,
+server behavior, or the cause of a live authorization failure. Visibility or
+identity evidence missing from the manifest remains unresolved; the harness
+does not query GitHub to fill gaps. Environment availability, real App
+installation configuration, secret provisioning, and live membership
+visibility remain unverified by these offline results.
+
+## Gates before any live work
+
+Phase 1 provides no live path. A future phase must remain blocked until all of
+the following are reviewed and satisfied:
+
+- Issue #407 provisions and independently verifies a dedicated synthetic test
+  organization and fixture, with no production or #247 overlap.
+- Maintainers review the authorization and credential-scope decisions in
+  Issue #352 and approve the specific live test design.
+- Every individual live operation has an explicit, exact authorization bound
+  to the organization, team, user, operation, and time window.
+- The live design includes cross-process serialization, immediate live
+  revalidation, fail-stop handling, and explicit recovery for uncertain or
+  partial outcomes.
+
+The offline fixture cannot satisfy these gates or authorize a live mutation.
+The live integration guidance remains separate in
+[the live integration sandbox guide](live-integration-sandbox.md); the
+user-facing removal command contract remains in
+[the primitive CLI guide](../cli/primitives.md).

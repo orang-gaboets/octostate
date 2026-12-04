@@ -1,0 +1,251 @@
+package membershipharness
+
+import (
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"reflect"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+var errUnexpectedOfflineHost = errors.New("offline transport rejected an unapproved host")
+
+type offlineTransport struct {
+	scenario      Scenario
+	targetPresent map[int64]bool
+	controls      []MembershipEvidence
+	requests      []requestRecord
+	fault         fault
+}
+
+type requestRecord struct {
+	Method string
+	Path   string
+	Status int
+}
+
+func newOfflineTransport(scenario Scenario) *offlineTransport {
+	scenario.Targets = append([]TargetCase(nil), scenario.Targets...)
+	scenario.Members = append([]MembershipEvidence(nil), scenario.Members...)
+	sort.Slice(scenario.Targets, func(i, j int) bool {
+		return scenario.Targets[i].Identity.ID < scenario.Targets[j].Identity.ID
+	})
+	transport := &offlineTransport{
+		scenario:      scenario,
+		targetPresent: make(map[int64]bool, len(scenario.Targets)),
+		fault:         scenario.fault,
+	}
+	for _, target := range scenario.Targets {
+		transport.targetPresent[target.Identity.ID] = target.TargetedStatus == http.StatusOK && target.TargetedMembership != nil
+	}
+	for _, member := range scenario.Members {
+		if !isTarget(scenario, member.UserID) {
+			transport.controls = append(transport.controls, member)
+		}
+	}
+	return transport
+}
+
+func (t *offlineTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Scheme != "https" || req.URL.Host != "api.github.com" {
+		return nil, &url.Error{Op: "offline roundtrip", URL: req.URL.String(), Err: errUnexpectedOfflineHost}
+	}
+	if req.Header.Get("X-GitHub-Api-Version") != apiVersion {
+		return nil, errors.New("offline transport rejected an unexpected API version")
+	}
+	if req.Header.Get("User-Agent") != "octostate-membership-harness/offline" {
+		return nil, errors.New("offline transport rejected an unexpected client")
+	}
+	targetIndex, target, ok := t.targetForPath(req.URL.Path)
+	if !ok {
+		return nil, errors.New("offline transport rejected an unpinned request path")
+	}
+	if req.Method == http.MethodDelete {
+		return t.delete(req, targetIndex, target)
+	}
+	if req.Method == http.MethodPut {
+		return t.restore(target, req)
+	}
+	return nil, errors.New("offline transport rejected an unapproved HTTP method")
+}
+
+func (t *offlineTransport) delete(req *http.Request, index int, target TargetCase) (*http.Response, error) {
+	path := membershipPath(t.scenario.Organization.ID, t.scenario.Team.ID, target.Identity.Login)
+	if !t.targetPresent[target.Identity.ID] {
+		return nil, errors.New("offline transport received DELETE for an absent target")
+	}
+	status := http.StatusNoContent
+	switch {
+	case t.fault == faultHTTP403 || t.fault == faultHTTP403OnSecondTarget && index == 1:
+		status = http.StatusForbidden
+	case t.fault == faultHTTP404:
+		status = http.StatusNotFound
+	case t.fault == faultHTTP422:
+		status = http.StatusUnprocessableEntity
+	case t.fault == faultHTTP429:
+		status = http.StatusTooManyRequests
+	case t.fault == faultSSO:
+		status = http.StatusForbidden
+	case t.fault == faultRedirect:
+		status = http.StatusFound
+	case t.fault == faultMalformedResponse:
+		status = http.StatusOK
+	case t.fault == faultTimeoutBeforeCommit:
+		t.requests = append(t.requests, requestRecord{Method: http.MethodDelete, Path: path})
+		return nil, timeoutError{}
+	case t.fault == faultTimeoutAfterCommit:
+		t.targetPresent[target.Identity.ID] = false
+		t.requests = append(t.requests, requestRecord{Method: http.MethodDelete, Path: path})
+		return nil, timeoutError{}
+	}
+	if status == http.StatusNoContent {
+		t.targetPresent[target.Identity.ID] = false
+		if t.fault == faultControlChanged {
+			for i := range t.scenario.Members {
+				if !isTarget(t.scenario, t.scenario.Members[i].UserID) {
+					t.scenario.Members[i].TeamRole = "member"
+					break
+				}
+			}
+		}
+	}
+	response := responseFor(req, status)
+	if status == http.StatusFound {
+		response.Header.Set("Location", "https://redirect.invalid/organizations/1/team/2/memberships/user")
+	}
+	if t.fault == faultSSO && status == http.StatusForbidden {
+		response.Header.Set("X-GitHub-SSO", "required")
+	}
+	if t.fault == faultMalformedResponse {
+		response.Body = io.NopCloser(strings.NewReader("not-json"))
+	}
+	t.requests = append(t.requests, requestRecord{Method: http.MethodDelete, Path: path, Status: status})
+	return response, nil
+}
+
+func (t *offlineTransport) restore(target TargetCase, req *http.Request) (*http.Response, error) {
+	path := membershipPath(t.scenario.Organization.ID, t.scenario.Team.ID, target.Identity.Login)
+	if t.targetPresent[target.Identity.ID] {
+		return nil, errors.New("offline transport received restore for a present target")
+	}
+	body, err := io.ReadAll(io.LimitReader(req.Body, 1024))
+	if err != nil {
+		return nil, errors.New("offline transport could not read synthetic restore request")
+	}
+	if string(body) != `{"role":"member"}` {
+		return nil, errors.New("offline transport rejected a restore role other than member")
+	}
+	switch t.fault {
+	case faultRestoreHTTP403:
+		t.requests = append(t.requests, requestRecord{Method: http.MethodPut, Path: path, Status: http.StatusForbidden})
+		return responseFor(req, http.StatusForbidden), nil
+	case faultRestoreTimeoutBefore:
+		t.requests = append(t.requests, requestRecord{Method: http.MethodPut, Path: path})
+		return nil, timeoutError{}
+	case faultRestoreTimeoutAfter:
+		t.targetPresent[target.Identity.ID] = true
+		t.requests = append(t.requests, requestRecord{Method: http.MethodPut, Path: path})
+		return nil, timeoutError{}
+	}
+	t.targetPresent[target.Identity.ID] = true
+	if t.fault == faultControlChangedOnReset {
+		for i := range t.scenario.Members {
+			if !isTarget(t.scenario, t.scenario.Members[i].UserID) {
+				t.scenario.Members[i].TeamRole = "member"
+				break
+			}
+		}
+	}
+	t.requests = append(t.requests, requestRecord{Method: http.MethodPut, Path: path, Status: http.StatusOK})
+	return responseFor(req, http.StatusOK), nil
+}
+
+func (t *offlineTransport) targetForPath(got string) (int, TargetCase, bool) {
+	for i, target := range t.scenario.Targets {
+		if membershipPath(t.scenario.Organization.ID, t.scenario.Team.ID, target.Identity.Login) == got {
+			return i, target, true
+		}
+	}
+	return 0, TargetCase{}, false
+}
+
+func (t *offlineTransport) deleteRequestCount() int {
+	count := 0
+	for _, request := range t.requests {
+		if request.Method == http.MethodDelete {
+			count++
+		}
+	}
+	return count
+}
+
+func (t *offlineTransport) restoreRequestCount() int {
+	count := 0
+	for _, request := range t.requests {
+		if request.Method == http.MethodPut {
+			count++
+		}
+	}
+	return count
+}
+
+func (t *offlineTransport) controlsUnchanged() bool {
+	var current []MembershipEvidence
+	for _, member := range t.scenario.Members {
+		if !isTarget(t.scenario, member.UserID) {
+			current = append(current, member)
+		}
+	}
+	if len(current) != len(t.controls) {
+		return false
+	}
+	for i := range t.controls {
+		if !reflect.DeepEqual(current[i], t.controls[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isTarget(s Scenario, id int64) bool {
+	for _, target := range s.Targets {
+		if target.Identity.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func membershipPath(organizationID, teamID int64, username string) string {
+	return "/organizations/" + strconv.FormatInt(organizationID, 10) +
+		"/team/" + strconv.FormatInt(teamID, 10) +
+		"/memberships/" + username
+}
+
+func responseFor(req *http.Request, status int) *http.Response {
+	body := io.NopCloser(strings.NewReader(""))
+	if status == http.StatusOK && req.Method == http.MethodPut {
+		body = io.NopCloser(strings.NewReader(`{"state":"active","role":"member"}`))
+	}
+	return &http.Response{
+		StatusCode: status,
+		Header:     make(http.Header),
+		Body:       body,
+		Request:    req,
+	}
+}
+
+type timeoutError struct{}
+
+func (timeoutError) Error() string   { return "offline timeout" }
+func (timeoutError) Timeout() bool   { return true }
+func (timeoutError) Temporary() bool { return true }
+
+var _ interface {
+	Error() string
+	Timeout() bool
+	Temporary() bool
+} = timeoutError{}

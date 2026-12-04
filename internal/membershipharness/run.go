@@ -1,0 +1,571 @@
+package membershipharness
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"reflect"
+	"sort"
+	"strings"
+	"time"
+)
+
+const (
+	statusEligible CaseStatus = "eligible"
+)
+
+// RunOffline validates and simulates every fixture using an in-memory
+// RoundTripper. It has no constructor or fallback that can reach GitHub.
+func RunOffline(ctx context.Context, manifest Manifest) (Report, error) {
+	if err := manifest.Validate(); err != nil {
+		return Report{}, err
+	}
+	if ctx == nil {
+		return Report{}, errors.New("offline run context is nil")
+	}
+	report := Report{SchemaVersion: ManifestSchemaVersion}
+	cases := append([]Scenario(nil), manifest.Cases...)
+	sort.Slice(cases, func(i, j int) bool { return cases[i].ID < cases[j].ID })
+	for _, scenario := range cases {
+		if err := ctx.Err(); err != nil {
+			return Report{}, fmt.Errorf("offline run canceled: %w", err)
+		}
+		report.Cases = append(report.Cases, runScenario(ctx, manifest, scenario))
+	}
+	return report, nil
+}
+
+func runScenario(ctx context.Context, manifest Manifest, scenario Scenario) CaseResult {
+	result, targets, decisions, allAbsent, ready := preflightScenario(manifest, scenario)
+	if !ready || allAbsent {
+		return result
+	}
+	if status, reason := validateBatch(manifest, scenario, targets, decisions); reason != "" {
+		result.Status = status
+		result.Reason = reason
+		return result
+	}
+	transport := newOfflineTransport(scenario)
+	client, err := newOfflineHTTPClient(transport)
+	if err != nil {
+		result.Status = StatusUnresolved
+		result.Reason = "offline_transport_unavailable"
+		return result
+	}
+	removed, ok := executeDeletes(ctx, client, scenario, targets, decisions, transport, &result)
+	if !ok {
+		return result
+	}
+	if !verifyRemoval(manifest, scenario, targets, removed, transport, &result) {
+		return result
+	}
+	result.RepeatNoop = true
+	if !executeRestores(ctx, client, scenario, targets, removed, transport, &result) {
+		return result
+	}
+	if !verifyRestoration(removed, transport, &result) {
+		return result
+	}
+	result.Status = StatusSimulatedPass
+	return result
+}
+
+func preflightScenario(manifest Manifest, scenario Scenario) (CaseResult, []TargetCase, []CaseStatus, bool, bool) {
+	result := CaseResult{ID: scenario.ID, Cohort: scenario.Cohort, Status: StatusUnresolved, ControlsUnchanged: true}
+	targets := append([]TargetCase(nil), scenario.Targets...)
+	sort.Slice(targets, func(i, j int) bool { return targets[i].Identity.ID < targets[j].Identity.ID })
+	result.Targets = make([]TargetResult, len(targets))
+	decisions := make([]CaseStatus, len(targets))
+	allAbsent := true
+	for i, target := range targets {
+		result.Targets[i] = TargetResult{UserID: target.Identity.ID, Login: target.Identity.Login, Status: TargetUnattempted}
+		status, reason := preflightTarget(manifest, scenario, target)
+		decisions[i] = status
+		if status == StatusIneligible || status == StatusUnresolved {
+			result.Status = status
+			result.Reason = reason
+			return result, targets, decisions, false, false
+		}
+		if status == StatusSatisfiedAbsent {
+			result.Targets[i].Status = TargetSatisfiedAbsent
+		} else {
+			allAbsent = false
+		}
+	}
+	if allAbsent {
+		result.Status = StatusSatisfiedAbsent
+		result.RepeatNoop = true
+	}
+	return result, targets, decisions, allAbsent, true
+}
+
+func validateBatch(manifest Manifest, scenario Scenario, targets []TargetCase, decisions []CaseStatus) (CaseStatus, string) {
+	for i, target := range targets {
+		if decisions[i] == StatusSatisfiedAbsent {
+			continue
+		}
+		if reason := validateAuthorization(manifest, scenario, target, target.Authorization, "remove"); reason != "" {
+			return StatusIneligible, reason
+		}
+		if reason := validateAuthorization(manifest, scenario, target, target.ResetAuthorization, "restore"); reason != "" {
+			return StatusIneligible, "reset_" + reason
+		}
+		if reason := validateRevalidation(scenario, target); reason != "" {
+			return StatusUnresolved, reason
+		}
+	}
+	return statusEligible, ""
+}
+
+func executeDeletes(ctx context.Context, client *http.Client, scenario Scenario, targets []TargetCase, decisions []CaseStatus, transport *offlineTransport, result *CaseResult) ([]int, bool) {
+	removed := make([]int, 0, len(targets))
+	for i, target := range targets {
+		if decisions[i] == StatusSatisfiedAbsent {
+			continue
+		}
+		request, err := newDeleteRequest(scenario.Organization.ID, scenario.Team.ID, target.Identity.Login)
+		if err != nil {
+			result.Status = StatusIneligible
+			result.Reason = "invalid_pinned_route"
+			return removed, false
+		}
+		response, err := client.Do(request.WithContext(ctx))
+		if err != nil {
+			result.DeleteRequests = transport.deleteRequestCount()
+			result.Status = StatusUncertain
+			result.Reason = "mutation_outcome_uncertain"
+			result.Targets[i].Status = TargetUncertain
+			markUnattempted(result.Targets, i+1)
+			result.TargetRemoved = len(removed) > 0 || !transport.targetPresent[target.Identity.ID]
+			result.ControlsUnchanged = transport.controlsUnchanged()
+			return removed, false
+		}
+		_ = response.Body.Close()
+		if response.StatusCode != http.StatusNoContent {
+			result.DeleteRequests = transport.deleteRequestCount()
+			result.Reason = mutationErrorCode(response)
+			result.Status = statusForMutationResponse(response)
+			result.Targets[i].Status = targetStatusFor(result.Status)
+			markUnattempted(result.Targets, i+1)
+			result.TargetRemoved = len(removed) > 0
+			result.ControlsUnchanged = transport.controlsUnchanged()
+			return removed, false
+		}
+		removed = append(removed, i)
+		result.Targets[i].Status = TargetCompleted
+	}
+	return removed, true
+}
+
+func targetStatusFor(status CaseStatus) TargetStatus {
+	if status == StatusFailed {
+		return TargetFailed
+	}
+	return TargetUncertain
+}
+
+func verifyRemoval(manifest Manifest, scenario Scenario, targets []TargetCase, removed []int, transport *offlineTransport, result *CaseResult) bool {
+	result.DeleteRequests = transport.deleteRequestCount()
+	result.TargetRemoved = len(removed) > 0
+	result.ControlsUnchanged = transport.controlsUnchanged()
+	if !result.ControlsUnchanged {
+		result.Status = StatusUncertain
+		result.Reason = "control_state_changed"
+		return false
+	}
+	postRemoval := scenarioAfterRemoval(scenario, targets, transport.targetPresent)
+	for _, i := range removed {
+		postTarget, ok := targetByID(postRemoval.Targets, targets[i].Identity.ID)
+		if !ok {
+			result.Status = StatusUncertain
+			result.Reason = "post_removal_identity_unverified"
+			return false
+		}
+		status, _ := preflightTarget(manifest, postRemoval, postTarget)
+		if status != StatusSatisfiedAbsent {
+			result.Status = StatusUncertain
+			result.Reason = "post_removal_state_unverified"
+			return false
+		}
+	}
+	return true
+}
+
+func executeRestores(ctx context.Context, client *http.Client, scenario Scenario, targets []TargetCase, removed []int, transport *offlineTransport, result *CaseResult) bool {
+	for _, i := range removed {
+		target := targets[i]
+		request, err := newRestoreRequest(scenario.Organization.ID, scenario.Team.ID, target.Identity.Login)
+		if err != nil {
+			result.Status = StatusUncertain
+			result.Reason = "restore_request_invalid"
+			return false
+		}
+		response, err := client.Do(request.WithContext(ctx))
+		if err != nil {
+			result.RestoreRequests = transport.restoreRequestCount()
+			result.Status = StatusUncertain
+			result.Reason = "restore_outcome_uncertain"
+			return false
+		}
+		_ = response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			result.RestoreRequests = transport.restoreRequestCount()
+			result.Status = statusForMutationResponse(response)
+			result.Reason = "restore_" + mutationErrorCode(response)
+			return false
+		}
+	}
+	result.RestoreRequests = transport.restoreRequestCount()
+	return true
+}
+
+func verifyRestoration(removed []int, transport *offlineTransport, result *CaseResult) bool {
+	result.ControlsUnchanged = transport.controlsUnchanged()
+	if !result.ControlsUnchanged {
+		result.Status = StatusUncertain
+		result.Reason = "control_state_changed"
+		return false
+	}
+	presentCount := 0
+	for _, target := range removed {
+		if transport.targetPresent[transport.scenario.Targets[target].Identity.ID] {
+			presentCount++
+		}
+	}
+	result.Restored = presentCount == len(removed)
+	if !result.Restored {
+		result.Status = StatusUncertain
+		result.Reason = "restore_state_unverified"
+		return false
+	}
+	return true
+}
+
+func preflightTarget(manifest Manifest, scenario Scenario, target TargetCase) (CaseStatus, string) {
+	if status, reason := validateOrganizationAndTeam(manifest, scenario); reason != "" {
+		return status, reason
+	}
+	if reason := validateCredential(scenario, target, manifest.EvaluationTime); reason != "" {
+		return StatusIneligible, reason
+	}
+	if reason := validateAuthorization(manifest, scenario, target, target.Authorization, "remove"); reason != "" {
+		return StatusIneligible, reason
+	}
+	listed, matches := listedMembership(scenario, target.Identity)
+	if matches == 0 {
+		if target.TargetedStatus == http.StatusNotFound && target.TargetedMembership == nil {
+			return StatusSatisfiedAbsent, ""
+		}
+		return StatusUnresolved, "membership_absence_unverified"
+	}
+	if matches != 1 || target.TargetedStatus != http.StatusOK || target.TargetedMembership == nil {
+		return StatusUnresolved, "membership_reads_inconsistent"
+	}
+	if !reflect.DeepEqual(*listed, *target.TargetedMembership) || listed.UserID != target.Identity.ID || !strings.EqualFold(listed.Login, target.Identity.Login) {
+		return StatusUnresolved, "membership_reads_conflict"
+	}
+	if !hasControlMembership(scenario) {
+		return StatusUnresolved, "control_membership_missing"
+	}
+	return validateDirectMembership(*listed)
+}
+
+func validateOrganizationAndTeam(manifest Manifest, scenario Scenario) (CaseStatus, string) {
+	allowed := false
+	for _, id := range manifest.AllowedOrganizationIDs {
+		if id == scenario.Organization.ID {
+			allowed = true
+			break
+		}
+	}
+	if !allowed || scenario.Organization.ID == known247OrgID || strings.EqualFold(scenario.Organization.Login, "orang-gaboets") || strings.EqualFold(scenario.Organization.Login, "octostate-test") {
+		return StatusIneligible, "organization_not_allowlisted"
+	}
+	if scenario.Team.OrganizationID != scenario.Organization.ID || scenario.Team.ID <= 0 || scenario.Team.CanonicalSlug != scenario.Team.Slug {
+		return StatusIneligible, "team_identity_mismatch"
+	}
+	if !scenario.Team.ParentFieldPresent || !scenario.Team.ChildrenComplete || !scenario.MembersComplete || scenario.RestrictedVisibility {
+		return StatusUnresolved, "team_or_membership_visibility_incomplete"
+	}
+	if scenario.Team.ParentID != nil || len(scenario.Team.Children) != 0 {
+		return StatusIneligible, "team_not_standalone"
+	}
+	if scenario.Team.Privacy == "secret" {
+		return StatusIneligible, "secret_team"
+	}
+	if scenario.Team.Privacy != "closed" && scenario.Team.Privacy != "open" {
+		return StatusUnresolved, "team_privacy_unknown"
+	}
+	switch scenario.Team.ExternalManagement {
+	case "manual":
+	case "managed":
+		return StatusIneligible, "known_external_management"
+	case "unknown":
+		return StatusUnresolved, "external_management_unverified"
+	default:
+		return StatusUnresolved, "external_management_unverified"
+	}
+	return "", ""
+}
+
+func hasControlMembership(scenario Scenario) bool {
+	for _, member := range scenario.Members {
+		if !isTarget(scenario, member.UserID) {
+			return true
+		}
+	}
+	return false
+}
+
+func listedMembership(scenario Scenario, identity TargetIdentity) (*MembershipEvidence, int) {
+	var listed *MembershipEvidence
+	listMatches := 0
+	for i := range scenario.Members {
+		member := &scenario.Members[i]
+		if member.UserID == identity.ID || strings.EqualFold(member.Login, identity.Login) {
+			listMatches++
+			listed = member
+		}
+	}
+	return listed, listMatches
+}
+
+func validateDirectMembership(listed MembershipEvidence) (CaseStatus, string) {
+	if listed.OrganizationState != "active" || listed.OrganizationRole != "member" || listed.TeamState != "active" || listed.TeamRole != "member" {
+		return StatusIneligible, "target_not_active_ordinary_member"
+	}
+	if listed.Inherited == nil {
+		return StatusUnresolved, "membership_origin_unknown"
+	}
+	if *listed.Inherited {
+		return StatusIneligible, "membership_is_inherited"
+	}
+	return statusEligible, ""
+}
+
+func validateCredential(scenario Scenario, target TargetCase, now time.Time) string {
+	deadline := target.Authorization.WindowEnd
+	if target.ResetAuthorization.WindowEnd.After(deadline) {
+		deadline = target.ResetAuthorization.WindowEnd
+	}
+	switch scenario.Cohort {
+	case CohortAppAll, CohortAppSelected:
+		if reason := validateAppCredential(scenario, deadline); reason != "" {
+			return reason
+		}
+	case CohortClassicPAT:
+		if reason := validatePATCredential(scenario, deadline); reason != "" {
+			return reason
+		}
+	default:
+		return "credential_cohort_unsupported"
+	}
+	if now.Before(target.Authorization.WindowStart) || !now.Before(target.Authorization.WindowEnd) {
+		return "authorization_window_inactive"
+	}
+	return ""
+}
+
+func validateAppCredential(scenario Scenario, deadline time.Time) string {
+	app := scenario.Credential.App
+	if scenario.Credential.Kind != CredentialKindApp || app == nil || scenario.Credential.PAT != nil {
+		return "app_credential_evidence_missing"
+	}
+	if app.AppID <= 0 || app.AppID != app.PinnedAppID || app.InstallationID <= 0 || app.InstallationID != app.PinnedInstallationID || app.AccountID != scenario.Organization.ID || app.AccountType != "Organization" || app.Suspended {
+		return "app_installation_identity_invalid"
+	}
+	if !strings.HasPrefix(app.TokenRef, "synthetic-") || app.ExecutionTokenRef != app.TokenRef {
+		return "app_token_reference_not_synthetic"
+	}
+	if reason := validateAppPermissions(app.Permissions, scenario.Cohort); reason != "" {
+		return reason
+	}
+	if scenario.Cohort == CohortAppAll && (app.RepositorySelection != "all" || len(app.RepositoryIDs) != 0 || len(app.PinnedRepositoryIDs) != 0 || len(app.ExcludedRepositoryIDs) != 0) {
+		return "app_all_repository_selection_mismatch"
+	}
+	if scenario.Cohort == CohortAppSelected && (app.RepositorySelection != "selected" || len(app.RepositoryIDs) == 0 || !sameIDs(app.RepositoryIDs, app.PinnedRepositoryIDs) || len(app.ExcludedRepositoryIDs) == 0 || intersects(app.RepositoryIDs, app.ExcludedRepositoryIDs)) {
+		return "app_selected_repository_selection_mismatch"
+	}
+	if !app.ExpiresAt.After(deadline.Add(expiryWindow)) {
+		return "app_token_expiry_runway_insufficient"
+	}
+	return ""
+}
+
+func validateAppPermissions(permissions map[string]string, cohort CredentialCohort) string {
+	if permissions["members"] != "write" {
+		return "app_members_write_missing"
+	}
+	for permission, value := range permissions {
+		if permission == "members" && value == "write" {
+			continue
+		}
+		if permission == "metadata" && value == "read" && cohort == CohortAppSelected {
+			continue
+		}
+		return "app_permission_outside_ceiling"
+	}
+	return ""
+}
+
+func validatePATCredential(scenario Scenario, deadline time.Time) string {
+	pat := scenario.Credential.PAT
+	if scenario.Credential.Kind != CredentialKindPAT || pat == nil || scenario.Credential.App != nil {
+		return "pat_credential_evidence_missing"
+	}
+	if pat.ActorID <= 0 || pat.ActorID != pat.PinnedActorID || pat.OrganizationID != scenario.Organization.ID {
+		return "pat_actor_identity_invalid"
+	}
+	if strings.TrimSpace(pat.ScopesHeader) != "write:org" {
+		return "pat_scope_outside_ceiling"
+	}
+	if !pat.ActorRoleVerified || (pat.ActorRole != "member" && pat.ActorRole != "maintainer" && pat.ActorRole != "owner") {
+		return "pat_actor_role_unverified"
+	}
+	if pat.SSORequired && !pat.SSOAuthorized {
+		return "pat_sso_not_authorized"
+	}
+	if !pat.ExpiresAt.After(deadline.Add(expiryWindow)) {
+		return "pat_expiry_runway_insufficient"
+	}
+	return ""
+}
+
+func validateAuthorization(manifest Manifest, scenario Scenario, target TargetCase, authorization Authorization, operation string) string {
+	if !strings.HasPrefix(authorization.ID, "offline-approval-") {
+		return "authorization_missing_or_not_synthetic"
+	}
+	if authorization.APIHost != manifest.APIHost || authorization.Cohort != scenario.Cohort ||
+		authorization.OrganizationID != scenario.Organization.ID || authorization.TeamID != scenario.Team.ID ||
+		authorization.UserID != target.Identity.ID || authorization.Operation != operation {
+		return "authorization_binding_mismatch"
+	}
+	wantEffect := "remove only the pinned direct membership"
+	if operation == "restore" {
+		wantEffect = "restore only the pinned direct membership"
+	}
+	if authorization.Effect != wantEffect || authorization.WindowStart.IsZero() || authorization.WindowEnd.IsZero() || !authorization.WindowEnd.After(authorization.WindowStart) || strings.TrimSpace(authorization.ResetPlan) == "" {
+		return "authorization_effect_or_recovery_invalid"
+	}
+	if manifest.EvaluationTime.Before(authorization.WindowStart) || !manifest.EvaluationTime.Before(authorization.WindowEnd) {
+		return "authorization_window_inactive"
+	}
+	return ""
+}
+
+func validateRevalidation(scenario Scenario, target TargetCase) string {
+	if target.Revalidation == nil {
+		return "revalidation_evidence_missing"
+	}
+	listed := findMembership(scenario.Members, target.Identity)
+	if listed == nil {
+		return "revalidation_identity_changed"
+	}
+	r := target.Revalidation
+	if !r.ChildrenComplete || r.OrganizationID != scenario.Organization.ID || r.TeamID != scenario.Team.ID || r.ParentID == nil && scenario.Team.ParentID != nil ||
+		r.ParentID != nil && (scenario.Team.ParentID == nil || *r.ParentID != *scenario.Team.ParentID) ||
+		r.ChildrenComplete != scenario.Team.ChildrenComplete || !sameIDs(r.Children, scenario.Team.Children) {
+		return "revalidation_hierarchy_changed"
+	}
+	if !reflect.DeepEqual(r.Membership, *listed) || r.Membership.UserID != target.Identity.ID || !strings.EqualFold(r.Membership.Login, target.Identity.Login) {
+		return "revalidation_membership_changed"
+	}
+	return ""
+}
+
+func scenarioAfterRemoval(scenario Scenario, targets []TargetCase, targetPresent map[int64]bool) Scenario {
+	post := scenario
+	post.Targets = append([]TargetCase(nil), scenario.Targets...)
+	post.Members = make([]MembershipEvidence, 0, len(scenario.Members))
+	for _, member := range scenario.Members {
+		if isTarget(scenario, member.UserID) && !targetPresent[member.UserID] {
+			continue
+		}
+		post.Members = append(post.Members, member)
+	}
+	for i := range post.Targets {
+		for _, target := range targets {
+			if target.Identity.ID == post.Targets[i].Identity.ID && !targetPresent[target.Identity.ID] {
+				post.Targets[i].TargetedStatus = http.StatusNotFound
+				post.Targets[i].TargetedMembership = nil
+			}
+		}
+	}
+	return post
+}
+
+func targetByID(targets []TargetCase, id int64) (TargetCase, bool) {
+	for _, target := range targets {
+		if target.Identity.ID == id {
+			return target, true
+		}
+	}
+	return TargetCase{}, false
+}
+
+func findMembership(members []MembershipEvidence, identity TargetIdentity) *MembershipEvidence {
+	for i := range members {
+		if members[i].UserID == identity.ID && strings.EqualFold(members[i].Login, identity.Login) {
+			return &members[i]
+		}
+	}
+	return nil
+}
+
+func markUnattempted(targets []TargetResult, start int) {
+	for i := start; i < len(targets); i++ {
+		targets[i].Status = TargetUnattempted
+	}
+}
+
+func statusForMutationResponse(response *http.Response) CaseStatus {
+	switch response.StatusCode {
+	case http.StatusForbidden, http.StatusFound, http.StatusUnprocessableEntity, http.StatusTooManyRequests:
+		return StatusFailed
+	case http.StatusNotFound:
+		return StatusUncertain
+	default:
+		if response.StatusCode >= 300 && response.StatusCode < 400 {
+			return StatusFailed
+		}
+		if response.StatusCode >= 400 && response.StatusCode < 500 {
+			return StatusFailed
+		}
+		return StatusUncertain
+	}
+}
+
+func mutationErrorCode(response *http.Response) string {
+	if response == nil {
+		return "offline_mutation_response_missing"
+	}
+	if response.Header.Get("X-GitHub-SSO") != "" {
+		return "offline_sso_required"
+	}
+	return fmt.Sprintf("offline_http_%d", response.StatusCode)
+}
+
+func sameIDs(left, right []int64) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	a := append([]int64(nil), left...)
+	b := append([]int64(nil), right...)
+	sort.Slice(a, func(i, j int) bool { return a[i] < a[j] })
+	sort.Slice(b, func(i, j int) bool { return b[i] < b[j] })
+	return reflect.DeepEqual(a, b)
+}
+
+func intersects(left, right []int64) bool {
+	set := make(map[int64]struct{}, len(left))
+	for _, id := range left {
+		set[id] = struct{}{}
+	}
+	for _, id := range right {
+		if _, ok := set[id]; ok {
+			return true
+		}
+	}
+	return false
+}

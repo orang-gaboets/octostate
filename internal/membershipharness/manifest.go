@@ -1,0 +1,215 @@
+package membershipharness
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+)
+
+const maxManifestBytes = 1 << 20
+
+// DecodeManifest decodes a versioned offline fixture manifest and rejects
+// unknown fields so credential material cannot be smuggled into the harness.
+func DecodeManifest(r io.Reader) (Manifest, error) {
+	if r == nil {
+		return Manifest{}, errors.New("manifest reader is nil")
+	}
+	data, err := io.ReadAll(io.LimitReader(r, maxManifestBytes+1))
+	if err != nil {
+		return Manifest{}, fmt.Errorf("read offline manifest: %w", err)
+	}
+	if len(data) > maxManifestBytes {
+		return Manifest{}, errors.New("offline manifest exceeds 1 MiB limit")
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var manifest Manifest
+	if err := dec.Decode(&manifest); err != nil {
+		return Manifest{}, fmt.Errorf("decode offline manifest: %w", err)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return Manifest{}, errors.New("offline manifest contains trailing JSON value")
+		}
+		return Manifest{}, fmt.Errorf("decode trailing manifest data: %w", err)
+	}
+	if err := manifest.Validate(); err != nil {
+		return Manifest{}, err
+	}
+	return manifest, nil
+}
+
+// LoadManifest reads a local, versioned fixture file. It never resolves a URL.
+func LoadManifest(path string) (Manifest, error) {
+	if strings.TrimSpace(path) == "" {
+		return Manifest{}, errors.New("manifest path is required")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return Manifest{}, fmt.Errorf("open offline manifest: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	return DecodeManifest(f)
+}
+
+// Validate checks that the manifest is a complete, safe offline fixture.
+func (m Manifest) Validate() error {
+	if m.SchemaVersion != ManifestSchemaVersion {
+		return fmt.Errorf("unsupported offline manifest schema version %d", m.SchemaVersion)
+	}
+	if m.APIHost != githubAPIHost {
+		return fmt.Errorf("offline manifest API host must be %s", githubAPIHost)
+	}
+	if m.EvaluationTime.IsZero() {
+		return errors.New("offline manifest evaluation_time is required")
+	}
+	if err := validateOrganizationAllowlist(m.AllowedOrganizationIDs); err != nil {
+		return err
+	}
+	return validateCases(m.Cases)
+}
+
+func validateOrganizationAllowlist(ids []int64) error {
+	if len(ids) == 0 {
+		return errors.New("offline manifest test organization allowlist is empty")
+	}
+	allowed := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		if id <= 0 || id == known247OrgID {
+			return fmt.Errorf("offline manifest contains forbidden organization ID %d", id)
+		}
+		if _, exists := allowed[id]; exists {
+			return fmt.Errorf("offline manifest repeats organization ID %d", id)
+		}
+		allowed[id] = struct{}{}
+	}
+	return nil
+}
+
+func validateCases(cases []Scenario) error {
+	if len(cases) == 0 {
+		return errors.New("offline manifest contains no credential cases")
+	}
+	caseIDs := make(map[string]struct{}, len(cases))
+	cohorts := make(map[CredentialCohort]struct{}, 3)
+	authorizationIDs := make(map[string]struct{})
+	for _, scenario := range cases {
+		if err := validateScenario(scenario, caseIDs, cohorts, authorizationIDs); err != nil {
+			return err
+		}
+	}
+	if len(cohorts) != 3 {
+		return errors.New("offline manifest must include App-all, App-selected, and classic PAT cohorts independently")
+	}
+	return nil
+}
+
+func validateScenario(scenario Scenario, caseIDs map[string]struct{}, cohorts map[CredentialCohort]struct{}, authorizationIDs map[string]struct{}) error {
+	if strings.TrimSpace(scenario.ID) == "" {
+		return errors.New("offline manifest case ID is empty")
+	}
+	if _, exists := caseIDs[scenario.ID]; exists {
+		return fmt.Errorf("offline manifest repeats case ID %q", scenario.ID)
+	}
+	caseIDs[scenario.ID] = struct{}{}
+	if scenario.Cohort != CohortAppAll && scenario.Cohort != CohortAppSelected && scenario.Cohort != CohortClassicPAT {
+		return fmt.Errorf("offline manifest case %q has unsupported credential cohort", scenario.ID)
+	}
+	if _, exists := cohorts[scenario.Cohort]; exists {
+		return fmt.Errorf("offline manifest repeats credential cohort %q", scenario.Cohort)
+	}
+	cohorts[scenario.Cohort] = struct{}{}
+	if scenario.Organization.ID <= 0 || scenario.Team.ID <= 0 || scenario.Team.OrganizationID <= 0 {
+		return fmt.Errorf("offline manifest case %q has invalid pinned resource IDs", scenario.ID)
+	}
+	login := strings.ToLower(strings.TrimSpace(scenario.Organization.Login))
+	if login == "orang-gaboets" || login == "octostate-test" || scenario.Organization.ID == known247OrgID {
+		return fmt.Errorf("offline manifest case %q targets a forbidden organization", scenario.ID)
+	}
+	if !validLogin(scenario.Team.Slug) {
+		return fmt.Errorf("offline manifest case %q has an invalid team slug", scenario.ID)
+	}
+	if len(scenario.Targets) == 0 {
+		return fmt.Errorf("offline manifest case %q has no pinned target identities", scenario.ID)
+	}
+	targetIDs := make(map[int64]struct{}, len(scenario.Targets))
+	for _, target := range scenario.Targets {
+		if err := validateTarget(scenario.ID, target, targetIDs, authorizationIDs); err != nil {
+			return err
+		}
+	}
+	if err := validateSyntheticCredential(scenario); err != nil {
+		return fmt.Errorf("offline manifest case %q: %w", scenario.ID, err)
+	}
+	return nil
+}
+
+func validateTarget(caseID string, target TargetCase, targetIDs map[int64]struct{}, authorizationIDs map[string]struct{}) error {
+	if target.Identity.ID <= 0 || !validLogin(target.Identity.Login) {
+		return fmt.Errorf("offline manifest case %q has an invalid target identity", caseID)
+	}
+	if _, exists := targetIDs[target.Identity.ID]; exists {
+		return fmt.Errorf("offline manifest case %q repeats target ID %d", caseID, target.Identity.ID)
+	}
+	targetIDs[target.Identity.ID] = struct{}{}
+	for _, authorization := range []Authorization{target.Authorization, target.ResetAuthorization} {
+		if strings.TrimSpace(authorization.ID) == "" {
+			continue
+		}
+		if _, exists := authorizationIDs[authorization.ID]; exists {
+			return fmt.Errorf("offline manifest repeats authorization ID %q", authorization.ID)
+		}
+		authorizationIDs[authorization.ID] = struct{}{}
+	}
+	return nil
+}
+
+func validateSyntheticCredential(s Scenario) error {
+	switch s.Cohort {
+	case CohortAppAll, CohortAppSelected:
+		if s.Credential.Kind != CredentialKindApp || s.Credential.App == nil || s.Credential.PAT != nil {
+			return errors.New("app cohort must contain only synthetic App evidence")
+		}
+		if !validSyntheticTokenRef(s.Credential.App.TokenRef) {
+			return errors.New("app token reference must be a non-secret synthetic identifier")
+		}
+	case CohortClassicPAT:
+		if s.Credential.Kind != CredentialKindPAT || s.Credential.PAT == nil || s.Credential.App != nil {
+			return errors.New("classic PAT cohort must contain only synthetic PAT evidence")
+		}
+	default:
+		return errors.New("unsupported credential cohort")
+	}
+	return nil
+}
+
+func validSyntheticTokenRef(value string) bool {
+	if !strings.HasPrefix(value, "synthetic-") || len(value) <= len("synthetic-") || len(value) > 80 {
+		return false
+	}
+	for _, r := range value[len("synthetic-"):] {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func validLogin(value string) bool {
+	if len(value) == 0 || len(value) > 39 {
+		return false
+	}
+	for _, r := range value {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}

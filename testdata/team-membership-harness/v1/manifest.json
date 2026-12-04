@@ -1,0 +1,378 @@
+{
+  "schema_version": 1,
+  "api_host": "https://api.github.com",
+  "allowed_organization_ids": [
+    408000001
+  ],
+  "evaluation_time": "2026-12-05T04:00:00Z",
+  "cases": [
+    {
+      "id": "app-all",
+      "cohort": "app-all",
+      "credential": {
+        "kind": "github-app",
+        "app": {
+          "app_id": 408000301,
+          "pinned_app_id": 408000301,
+          "installation_id": 408000311,
+          "pinned_installation_id": 408000311,
+          "account_id": 408000001,
+          "account_type": "Organization",
+          "suspended": false,
+          "repository_selection": "all",
+          "permissions": {
+            "members": "write"
+          },
+          "expires_at": "2026-12-05T06:00:00Z",
+          "token_ref": "synthetic-app-all-reference",
+          "execution_token_ref": "synthetic-app-all-reference"
+        }
+      },
+      "organization": {
+        "id": 408000001,
+        "login": "octostate-408-offline-fixture"
+      },
+      "team": {
+        "id": 408000101,
+        "organization_id": 408000001,
+        "slug": "offline-fixture",
+        "canonical_slug": "offline-fixture",
+        "parent_field_present": true,
+        "parent_id": null,
+        "children": [],
+        "children_complete": true,
+        "privacy": "closed",
+        "external_management": "manual"
+      },
+      "members": [
+        {
+          "user_id": 408000201,
+          "login": "offline-member",
+          "organization_state": "active",
+          "organization_role": "member",
+          "team_state": "active",
+          "team_role": "member",
+          "inherited": false
+        },
+        {
+          "user_id": 408000202,
+          "login": "offline-control",
+          "organization_state": "active",
+          "organization_role": "member",
+          "team_state": "active",
+          "team_role": "maintainer",
+          "inherited": false
+        }
+      ],
+      "members_complete": true,
+      "restricted_visibility": false,
+      "targets": [
+        {
+          "identity": {
+            "id": 408000201,
+            "login": "offline-member"
+          },
+          "targeted_status": 200,
+          "targeted_membership": {
+            "user_id": 408000201,
+            "login": "offline-member",
+            "organization_state": "active",
+            "organization_role": "member",
+            "team_state": "active",
+            "team_role": "member",
+            "inherited": false
+          },
+          "revalidation": {
+            "organization_id": 408000001,
+            "team_id": 408000101,
+            "parent_id": null,
+            "children": [],
+            "children_complete": true,
+            "membership": {
+              "user_id": 408000201,
+              "login": "offline-member",
+              "organization_state": "active",
+              "organization_role": "member",
+              "team_state": "active",
+              "team_role": "member",
+              "inherited": false
+            }
+          },
+          "authorization": {
+            "id": "offline-approval-remove-app-all",
+            "api_host": "https://api.github.com",
+            "cohort": "app-all",
+            "organization_id": 408000001,
+            "team_id": 408000101,
+            "user_id": 408000201,
+            "operation": "remove",
+            "effect": "remove only the pinned direct membership",
+            "window_start": "2026-12-05T03:59:00Z",
+            "window_end": "2026-12-05T05:00:00Z",
+            "reset_plan": "verify target and retained control, then restore the pinned target"
+          },
+          "reset_authorization": {
+            "id": "offline-approval-restore-app-all",
+            "api_host": "https://api.github.com",
+            "cohort": "app-all",
+            "organization_id": 408000001,
+            "team_id": 408000101,
+            "user_id": 408000201,
+            "operation": "restore",
+            "effect": "restore only the pinned direct membership",
+            "window_start": "2026-12-05T03:59:00Z",
+            "window_end": "2026-12-05T05:00:00Z",
+            "reset_plan": "verify target and retained control, then restore the pinned target"
+          }
+        }
+      ]
+    },
+    {
+      "id": "app-selected",
+      "cohort": "app-selected",
+      "credential": {
+        "kind": "github-app",
+        "app": {
+          "app_id": 408000302,
+          "pinned_app_id": 408000302,
+          "installation_id": 408000312,
+          "pinned_installation_id": 408000312,
+          "account_id": 408000001,
+          "account_type": "Organization",
+          "suspended": false,
+          "repository_selection": "selected",
+          "permissions": {
+            "members": "write",
+            "metadata": "read"
+          },
+          "expires_at": "2026-12-05T06:00:00Z",
+          "token_ref": "synthetic-app-selected-reference",
+          "execution_token_ref": "synthetic-app-selected-reference",
+          "repository_ids": [
+            408000401
+          ],
+          "pinned_repository_ids": [
+            408000401
+          ],
+          "excluded_repository_ids": [
+            408000402
+          ]
+        }
+      },
+      "organization": {
+        "id": 408000001,
+        "login": "octostate-408-offline-fixture"
+      },
+      "team": {
+        "id": 408000101,
+        "organization_id": 408000001,
+        "slug": "offline-fixture",
+        "canonical_slug": "offline-fixture",
+        "parent_field_present": true,
+        "parent_id": null,
+        "children": [],
+        "children_complete": true,
+        "privacy": "closed",
+        "external_management": "manual"
+      },
+      "members": [
+        {
+          "user_id": 408000201,
+          "login": "offline-member",
+          "organization_state": "active",
+          "organization_role": "member",
+          "team_state": "active",
+          "team_role": "member",
+          "inherited": false
+        },
+        {
+          "user_id": 408000202,
+          "login": "offline-control",
+          "organization_state": "active",
+          "organization_role": "member",
+          "team_state": "active",
+          "team_role": "maintainer",
+          "inherited": false
+        }
+      ],
+      "members_complete": true,
+      "restricted_visibility": false,
+      "targets": [
+        {
+          "identity": {
+            "id": 408000201,
+            "login": "offline-member"
+          },
+          "targeted_status": 200,
+          "targeted_membership": {
+            "user_id": 408000201,
+            "login": "offline-member",
+            "organization_state": "active",
+            "organization_role": "member",
+            "team_state": "active",
+            "team_role": "member",
+            "inherited": false
+          },
+          "revalidation": {
+            "organization_id": 408000001,
+            "team_id": 408000101,
+            "parent_id": null,
+            "children": [],
+            "children_complete": true,
+            "membership": {
+              "user_id": 408000201,
+              "login": "offline-member",
+              "organization_state": "active",
+              "organization_role": "member",
+              "team_state": "active",
+              "team_role": "member",
+              "inherited": false
+            }
+          },
+          "authorization": {
+            "id": "offline-approval-remove-app-selected",
+            "api_host": "https://api.github.com",
+            "cohort": "app-selected",
+            "organization_id": 408000001,
+            "team_id": 408000101,
+            "user_id": 408000201,
+            "operation": "remove",
+            "effect": "remove only the pinned direct membership",
+            "window_start": "2026-12-05T03:59:00Z",
+            "window_end": "2026-12-05T05:00:00Z",
+            "reset_plan": "verify target and retained control, then restore the pinned target"
+          },
+          "reset_authorization": {
+            "id": "offline-approval-restore-app-selected",
+            "api_host": "https://api.github.com",
+            "cohort": "app-selected",
+            "organization_id": 408000001,
+            "team_id": 408000101,
+            "user_id": 408000201,
+            "operation": "restore",
+            "effect": "restore only the pinned direct membership",
+            "window_start": "2026-12-05T03:59:00Z",
+            "window_end": "2026-12-05T05:00:00Z",
+            "reset_plan": "verify target and retained control, then restore the pinned target"
+          }
+        }
+      ]
+    },
+    {
+      "id": "classic-pat",
+      "cohort": "classic-pat",
+      "credential": {
+        "kind": "classic-pat",
+        "pat": {
+          "actor_id": 408000321,
+          "pinned_actor_id": 408000321,
+          "organization_id": 408000001,
+          "scopes_header": "write:org",
+          "actor_role": "maintainer",
+          "actor_role_verified": true,
+          "sso_required": false,
+          "sso_authorized": true,
+          "expires_at": "2026-12-05T06:00:00Z"
+        }
+      },
+      "organization": {
+        "id": 408000001,
+        "login": "octostate-408-offline-fixture"
+      },
+      "team": {
+        "id": 408000101,
+        "organization_id": 408000001,
+        "slug": "offline-fixture",
+        "canonical_slug": "offline-fixture",
+        "parent_field_present": true,
+        "parent_id": null,
+        "children": [],
+        "children_complete": true,
+        "privacy": "closed",
+        "external_management": "manual"
+      },
+      "members": [
+        {
+          "user_id": 408000201,
+          "login": "offline-member",
+          "organization_state": "active",
+          "organization_role": "member",
+          "team_state": "active",
+          "team_role": "member",
+          "inherited": false
+        },
+        {
+          "user_id": 408000202,
+          "login": "offline-control",
+          "organization_state": "active",
+          "organization_role": "member",
+          "team_state": "active",
+          "team_role": "maintainer",
+          "inherited": false
+        }
+      ],
+      "members_complete": true,
+      "restricted_visibility": false,
+      "targets": [
+        {
+          "identity": {
+            "id": 408000201,
+            "login": "offline-member"
+          },
+          "targeted_status": 200,
+          "targeted_membership": {
+            "user_id": 408000201,
+            "login": "offline-member",
+            "organization_state": "active",
+            "organization_role": "member",
+            "team_state": "active",
+            "team_role": "member",
+            "inherited": false
+          },
+          "revalidation": {
+            "organization_id": 408000001,
+            "team_id": 408000101,
+            "parent_id": null,
+            "children": [],
+            "children_complete": true,
+            "membership": {
+              "user_id": 408000201,
+              "login": "offline-member",
+              "organization_state": "active",
+              "organization_role": "member",
+              "team_state": "active",
+              "team_role": "member",
+              "inherited": false
+            }
+          },
+          "authorization": {
+            "id": "offline-approval-remove-classic-pat",
+            "api_host": "https://api.github.com",
+            "cohort": "classic-pat",
+            "organization_id": 408000001,
+            "team_id": 408000101,
+            "user_id": 408000201,
+            "operation": "remove",
+            "effect": "remove only the pinned direct membership",
+            "window_start": "2026-12-05T03:59:00Z",
+            "window_end": "2026-12-05T05:00:00Z",
+            "reset_plan": "verify target and retained control, then restore the pinned target"
+          },
+          "reset_authorization": {
+            "id": "offline-approval-restore-classic-pat",
+            "api_host": "https://api.github.com",
+            "cohort": "classic-pat",
+            "organization_id": 408000001,
+            "team_id": 408000101,
+            "user_id": 408000201,
+            "operation": "restore",
+            "effect": "restore only the pinned direct membership",
+            "window_start": "2026-12-05T03:59:00Z",
+            "window_end": "2026-12-05T05:00:00Z",
+            "reset_plan": "verify target and retained control, then restore the pinned target"
+          }
+        }
+      ]
+    }
+  ]
+}
