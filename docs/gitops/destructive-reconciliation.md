@@ -144,6 +144,7 @@ The newcomer-facing rationale for the overall design is tracked in
 ## Related Docs
 
 - [GitOps architecture](architecture.md)
+- [Design decisions](../design-decisions.md#7-conservative-reconciliation)
 - [Config commands](../cli/config.md)
 - [Config schema](config-schema.md)
 - [Control-repo integration](control-repo-integration.md)
