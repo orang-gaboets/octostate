@@ -64,9 +64,12 @@ Before uploading, the workflow also generates and verifies build provenance:
   automatic: the environment has no required reviewers.
 
 Rollout of the environment: create `release` restricted to `main`, add the App
-key to it, merge the workflow change, confirm one release run, then delete the
-repository-level copy of the key. An environment secret takes precedence over
-a repository secret with the same name, so the order avoids a gap.
+key to it, and merge the workflow change. Both consumers of the key, this
+workflow and the release auto-merge workflow, run in `release`. Confirm one
+release run and one release PR auto-merge, then delete the repository-level
+copy of the key and revoke any superseded key. An environment secret takes
+precedence over a repository secret with the same name, so the order avoids a
+gap.
 
 The custom archives are named:
 
@@ -278,11 +281,13 @@ release approval workflow:
 - `Members: read` so the app bot can verify the approver team
 - Repository or organization Actions Client ID variable:
   `RELEASE_PLEASE_APP_CLIENT_ID`
-- Actions secret: `RELEASE_PLEASE_APP_PRIVATE_KEY`
+- Secret in the `release` environment: `RELEASE_PLEASE_APP_PRIVATE_KEY`
 
 Unlike the release-please workflow above, the release approval auto-merge
 workflow requires this GitHub App token and fails closed if the token cannot be
-created.
+created. Its job runs in the `release` environment without creating deployment
+records. GitHub evaluates environment branch rules for `pull_request_target`
+against the default branch, so the main-only restriction admits it.
 
 For future release validation, use
 [`release-readiness.md`](release-readiness.md). That guide explains that patch

@@ -783,6 +783,19 @@ class ReleasePleaseAuthTest < Minitest::Test
     assert_equal "release", @workflow.fetch("jobs").fetch("release-please").fetch("environment")
   end
 
+  # Auto-merge is the other consumer of the release App key. Under
+  # pull_request_target, GitHub evaluates environment branch rules against the
+  # default branch, so the main-only release environment admits these runs.
+  def test_auto_merge_job_uses_release_environment_without_deployments
+    automerge = YAML.safe_load(File.read(File.join(ROOT, ".github/workflows/automerge-release-please.yml")), aliases: true)
+    # Psych reads the YAML 1.1 key `on` as true.
+    assert_equal ["pull_request_target"], automerge.fetch(true).keys
+    assert_equal(
+      { "name" => "release", "deployment" => false },
+      automerge.fetch("jobs").fetch("auto-merge").fetch("environment")
+    )
+  end
+
   def test_retry_inputs_must_be_supplied_together
     tag_without_commit = run_step(
       "Validate retry inputs",
