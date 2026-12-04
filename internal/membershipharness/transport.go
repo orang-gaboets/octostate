@@ -67,7 +67,7 @@ func (t *offlineTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		return t.delete(req, targetIndex, target)
 	}
 	if req.Method == http.MethodPut {
-		return t.restore(target, req)
+		return t.restore(targetIndex, target, req)
 	}
 	return nil, errors.New("offline transport rejected an unapproved HTTP method")
 }
@@ -91,7 +91,7 @@ func (t *offlineTransport) delete(req *http.Request, index int, target TargetCas
 		status = http.StatusForbidden
 	case t.fault == faultRedirect:
 		status = http.StatusFound
-	case t.fault == faultMalformedResponse:
+	case t.fault == faultUnexpectedDeleteStatus:
 		status = http.StatusOK
 	case t.fault == faultTimeoutBeforeCommit:
 		t.requests = append(t.requests, requestRecord{Method: http.MethodDelete, Path: path})
@@ -119,14 +119,14 @@ func (t *offlineTransport) delete(req *http.Request, index int, target TargetCas
 	if t.fault == faultSSO && status == http.StatusForbidden {
 		response.Header.Set("X-GitHub-SSO", "required")
 	}
-	if t.fault == faultMalformedResponse {
+	if t.fault == faultUnexpectedDeleteStatus {
 		response.Body = io.NopCloser(strings.NewReader("not-json"))
 	}
 	t.requests = append(t.requests, requestRecord{Method: http.MethodDelete, Path: path, Status: status})
 	return response, nil
 }
 
-func (t *offlineTransport) restore(target TargetCase, req *http.Request) (*http.Response, error) {
+func (t *offlineTransport) restore(index int, target TargetCase, req *http.Request) (*http.Response, error) {
 	path := membershipPath(t.scenario.Organization.ID, t.scenario.Team.ID, target.Identity.Login)
 	if t.targetPresent[target.Identity.ID] {
 		return nil, errors.New("offline transport received restore for a present target")
@@ -150,14 +150,27 @@ func (t *offlineTransport) restore(target TargetCase, req *http.Request) (*http.
 		t.requests = append(t.requests, requestRecord{Method: http.MethodPut, Path: path})
 		return nil, timeoutError{}
 	}
-	t.targetPresent[target.Identity.ID] = true
-	if t.fault == faultControlChangedOnReset {
+	if (t.fault == faultRestore403Second || t.fault == faultRestoreNoCommitThen403) && index == 1 {
+		t.requests = append(t.requests, requestRecord{Method: http.MethodPut, Path: path, Status: http.StatusForbidden})
+		return responseFor(req, http.StatusForbidden), nil
+	}
+	if t.fault == faultControlChangedOnReset || t.fault == faultControlChangedNoCommit {
 		for i := range t.scenario.Members {
 			if !isTarget(t.scenario, t.scenario.Members[i].UserID) {
 				t.scenario.Members[i].TeamRole = "member"
 				break
 			}
 		}
+	}
+	restoreCommits := true
+	switch t.fault {
+	case faultRestoreSuccessNoCommit, faultControlChangedNoCommit:
+		restoreCommits = false
+	case faultRestoreNoCommitThen403:
+		restoreCommits = index != 0
+	}
+	if restoreCommits {
+		t.targetPresent[target.Identity.ID] = true
 	}
 	t.requests = append(t.requests, requestRecord{Method: http.MethodPut, Path: path, Status: http.StatusOK})
 	return responseFor(req, http.StatusOK), nil

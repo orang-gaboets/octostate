@@ -25,7 +25,10 @@ func TestRunEmitsOfflineReportAsJSON(t *testing.T) {
 	if len(report.Cases) != 3 {
 		t.Fatalf("report case count = %d, want 3", len(report.Cases))
 	}
-	if strings.Contains(stdout.String(), "synthetic-app-") || strings.Contains(stdout.String(), "write:org") {
+	if report.EvidenceMode != "predecoded_offline_fixture" {
+		t.Fatalf("evidence mode = %q, want predecoded_offline_fixture", report.EvidenceMode)
+	}
+	if strings.Contains(stdout.String(), "synthetic-app-") || strings.Contains(stdout.String(), "synthetic-classic-pat-") || strings.Contains(stdout.String(), "write:org") {
 		t.Fatalf("stdout contains credential references: %s", stdout.String())
 	}
 }

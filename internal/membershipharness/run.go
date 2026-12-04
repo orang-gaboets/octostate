@@ -24,7 +24,7 @@ func RunOffline(ctx context.Context, manifest Manifest) (Report, error) {
 	if ctx == nil {
 		return Report{}, errors.New("offline run context is nil")
 	}
-	report := Report{SchemaVersion: ManifestSchemaVersion}
+	report := Report{SchemaVersion: ManifestSchemaVersion, EvidenceMode: evidenceModePredecoded}
 	cases := append([]Scenario(nil), manifest.Cases...)
 	sort.Slice(cases, func(i, j int) bool { return cases[i].ID < cases[j].ID })
 	for _, scenario := range cases {
@@ -79,7 +79,10 @@ func preflightScenario(manifest Manifest, scenario Scenario) (CaseResult, []Targ
 	decisions := make([]CaseStatus, len(targets))
 	allAbsent := true
 	for i, target := range targets {
-		result.Targets[i] = TargetResult{UserID: target.Identity.ID, Login: target.Identity.Login, Status: TargetUnattempted}
+		result.Targets[i] = TargetResult{
+			UserID: target.Identity.ID, Login: target.Identity.Login,
+			Status: TargetUnattempted, ResetStatus: TargetUnattempted,
+		}
 		status, reason := preflightTarget(manifest, scenario, target)
 		decisions[i] = status
 		if status == StatusIneligible || status == StatusUnresolved {
@@ -193,12 +196,15 @@ func verifyRemoval(manifest Manifest, scenario Scenario, targets []TargetCase, r
 }
 
 func executeRestores(ctx context.Context, client *http.Client, scenario Scenario, targets []TargetCase, removed []int, transport *offlineTransport, result *CaseResult) bool {
-	for _, i := range removed {
+	for position, i := range removed {
 		target := targets[i]
 		request, err := newRestoreRequest(scenario.Organization.ID, scenario.Team.ID, target.Identity.Login)
 		if err != nil {
 			result.Status = StatusUncertain
 			result.Reason = "restore_request_invalid"
+			result.Targets[i].ResetStatus = TargetUncertain
+			reconcileResetPostconditions(targets, removed[:position], transport, result)
+			markResetUnattempted(result.Targets, removed[position+1:])
 			return false
 		}
 		response, err := client.Do(request.WithContext(ctx))
@@ -206,6 +212,9 @@ func executeRestores(ctx context.Context, client *http.Client, scenario Scenario
 			result.RestoreRequests = transport.restoreRequestCount()
 			result.Status = StatusUncertain
 			result.Reason = "restore_outcome_uncertain"
+			result.Targets[i].ResetStatus = TargetUncertain
+			reconcileResetPostconditions(targets, removed[:position], transport, result)
+			markResetUnattempted(result.Targets, removed[position+1:])
 			return false
 		}
 		_ = response.Body.Close()
@@ -213,33 +222,56 @@ func executeRestores(ctx context.Context, client *http.Client, scenario Scenario
 			result.RestoreRequests = transport.restoreRequestCount()
 			result.Status = statusForMutationResponse(response)
 			result.Reason = "restore_" + mutationErrorCode(response)
+			result.Targets[i].ResetStatus = targetStatusFor(result.Status)
+			reconcileResetPostconditions(targets, removed[:position], transport, result)
+			markResetUnattempted(result.Targets, removed[position+1:])
 			return false
 		}
+		result.Targets[i].ResetStatus = TargetUncertain
 	}
 	result.RestoreRequests = transport.restoreRequestCount()
 	return true
 }
 
+func reconcileResetPostconditions(targets []TargetCase, indexes []int, transport *offlineTransport, result *CaseResult) {
+	for _, index := range indexes {
+		if transport.targetPresent[targets[index].Identity.ID] {
+			result.Targets[index].ResetStatus = TargetCompleted
+		} else {
+			result.Targets[index].ResetStatus = TargetUncertain
+		}
+	}
+}
+
 func verifyRestoration(removed []int, transport *offlineTransport, result *CaseResult) bool {
+	allRestored := true
+	for _, target := range removed {
+		if transport.targetPresent[transport.scenario.Targets[target].Identity.ID] {
+			result.Targets[target].ResetStatus = TargetCompleted
+		} else {
+			result.Targets[target].ResetStatus = TargetUncertain
+			allRestored = false
+		}
+	}
 	result.ControlsUnchanged = transport.controlsUnchanged()
 	if !result.ControlsUnchanged {
 		result.Status = StatusUncertain
 		result.Reason = "control_state_changed"
 		return false
 	}
-	presentCount := 0
-	for _, target := range removed {
-		if transport.targetPresent[transport.scenario.Targets[target].Identity.ID] {
-			presentCount++
-		}
-	}
-	result.Restored = presentCount == len(removed)
-	if !result.Restored {
+	if !allRestored {
 		result.Status = StatusUncertain
 		result.Reason = "restore_state_unverified"
 		return false
 	}
+	result.Restored = true
 	return true
+}
+
+func markResetUnattempted(targets []TargetResult, indexes []int) {
+	for _, index := range indexes {
+		targets[index].ResetStatus = TargetUnattempted
+	}
 }
 
 func preflightTarget(manifest Manifest, scenario Scenario, target TargetCase) (CaseStatus, string) {
@@ -417,10 +449,16 @@ func validatePATCredential(scenario Scenario, deadline time.Time) string {
 	if pat.ActorID <= 0 || pat.ActorID != pat.PinnedActorID || pat.OrganizationID != scenario.Organization.ID {
 		return "pat_actor_identity_invalid"
 	}
+	if !validSyntheticTokenRef(pat.TokenRef) || pat.ExecutionTokenRef != pat.TokenRef {
+		return "pat_token_reference_not_synthetic"
+	}
 	if strings.TrimSpace(pat.ScopesHeader) != "write:org" {
 		return "pat_scope_outside_ceiling"
 	}
-	if !pat.ActorRoleVerified || (pat.ActorRole != "member" && pat.ActorRole != "maintainer" && pat.ActorRole != "owner") {
+	organizationRoleVerified := pat.OrganizationRoleVerified && (pat.OrganizationRole == "member" || pat.OrganizationRole == "owner")
+	organizationOwner := organizationRoleVerified && pat.OrganizationRole == "owner"
+	teamMaintainer := pat.TeamID == scenario.Team.ID && pat.TeamRoleVerified && pat.TeamRole == "maintainer"
+	if !organizationRoleVerified || (!organizationOwner && !teamMaintainer) {
 		return "pat_actor_role_unverified"
 	}
 	if pat.SSORequired && !pat.SSOAuthorized {
@@ -441,6 +479,9 @@ func validateAuthorization(manifest Manifest, scenario Scenario, target TargetCa
 		authorization.UserID != target.Identity.ID || authorization.Operation != operation {
 		return "authorization_binding_mismatch"
 	}
+	if !authorizationMatchesCredential(scenario.Credential, authorization) {
+		return "authorization_credential_mismatch"
+	}
 	wantEffect := "remove only the pinned direct membership"
 	if operation == "restore" {
 		wantEffect = "restore only the pinned direct membership"
@@ -452,6 +493,31 @@ func validateAuthorization(manifest Manifest, scenario Scenario, target TargetCa
 		return "authorization_window_inactive"
 	}
 	return ""
+}
+
+func authorizationMatchesCredential(credential CredentialEvidence, authorization Authorization) bool {
+	if authorization.CredentialKind != credential.Kind {
+		return false
+	}
+	switch credential.Kind {
+	case CredentialKindApp:
+		if credential.App == nil {
+			return false
+		}
+		return authorization.CredentialRef == credential.App.TokenRef &&
+			authorization.AppID == credential.App.AppID &&
+			authorization.InstallationID == credential.App.InstallationID &&
+			authorization.PATActorID == 0
+	case CredentialKindPAT:
+		if credential.PAT == nil {
+			return false
+		}
+		return authorization.CredentialRef == credential.PAT.TokenRef &&
+			authorization.PATActorID == credential.PAT.ActorID &&
+			authorization.AppID == 0 && authorization.InstallationID == 0
+	default:
+		return false
+	}
 }
 
 func validateRevalidation(scenario Scenario, target TargetCase) string {

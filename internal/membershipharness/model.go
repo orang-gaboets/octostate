@@ -6,11 +6,12 @@ import "time"
 
 // ManifestSchemaVersion is the version required by offline fixture manifests.
 const (
-	ManifestSchemaVersion       = 1
-	apiVersion                  = "2022-11-28"
-	githubAPIHost               = "https://api.github.com"
-	known247OrgID         int64 = 321418529
-	expiryWindow                = time.Minute
+	ManifestSchemaVersion        = 1
+	apiVersion                   = "2022-11-28"
+	githubAPIHost                = "https://api.github.com"
+	known247OrgID          int64 = 321418529
+	expiryWindow                 = time.Minute
+	evidenceModePredecoded       = "predecoded_offline_fixture"
 )
 
 // CredentialCohort identifies one isolated credential configuration.
@@ -118,17 +119,23 @@ type AppCredentialEvidence struct {
 	ExecutionTokenRef     string            `json:"execution_token_ref"`
 }
 
-// PATCredentialEvidence records pinned classic PAT actor and scope facts.
+// PATCredentialEvidence records the pinned classic PAT actor, exact team role,
+// scope ceiling, synthetic reference, and SSO and expiry facts.
 type PATCredentialEvidence struct {
-	ActorID           int64     `json:"actor_id"`
-	PinnedActorID     int64     `json:"pinned_actor_id"`
-	OrganizationID    int64     `json:"organization_id"`
-	ScopesHeader      string    `json:"scopes_header"`
-	ActorRole         string    `json:"actor_role"`
-	ActorRoleVerified bool      `json:"actor_role_verified"`
-	SSORequired       bool      `json:"sso_required"`
-	SSOAuthorized     bool      `json:"sso_authorized"`
-	ExpiresAt         time.Time `json:"expires_at"`
+	ActorID                  int64     `json:"actor_id"`
+	PinnedActorID            int64     `json:"pinned_actor_id"`
+	OrganizationID           int64     `json:"organization_id"`
+	ScopesHeader             string    `json:"scopes_header"`
+	OrganizationRole         string    `json:"organization_role"`
+	OrganizationRoleVerified bool      `json:"organization_role_verified"`
+	TeamID                   int64     `json:"team_id"`
+	TeamRole                 string    `json:"team_role"`
+	TeamRoleVerified         bool      `json:"team_role_verified"`
+	TokenRef                 string    `json:"token_ref"`
+	ExecutionTokenRef        string    `json:"execution_token_ref"`
+	SSORequired              bool      `json:"sso_required"`
+	SSOAuthorized            bool      `json:"sso_authorized"`
+	ExpiresAt                time.Time `json:"expires_at"`
 }
 
 // OrganizationEvidence identifies the synthetic organization under test.
@@ -193,6 +200,11 @@ type Authorization struct {
 	ID             string           `json:"id"`
 	APIHost        string           `json:"api_host"`
 	Cohort         CredentialCohort `json:"cohort"`
+	CredentialKind CredentialKind   `json:"credential_kind"`
+	CredentialRef  string           `json:"credential_ref"`
+	AppID          int64            `json:"app_id,omitempty"`
+	InstallationID int64            `json:"installation_id,omitempty"`
+	PATActorID     int64            `json:"pat_actor_id,omitempty"`
 	OrganizationID int64            `json:"organization_id"`
 	TeamID         int64            `json:"team_id"`
 	UserID         int64            `json:"user_id"`
@@ -203,9 +215,11 @@ type Authorization struct {
 	ResetPlan      string           `json:"reset_plan"`
 }
 
-// Report is the deterministic machine-readable output of an offline run.
+// Report is the deterministic machine-readable output of an offline run and
+// identifies that its read evidence was already decoded from the fixture.
 type Report struct {
 	SchemaVersion int          `json:"schema_version"`
+	EvidenceMode  string       `json:"evidence_mode"`
 	Cases         []CaseResult `json:"cases"`
 }
 
@@ -226,28 +240,33 @@ type CaseResult struct {
 
 // TargetResult reports the result for one numeric user identity.
 type TargetResult struct {
-	UserID int64        `json:"user_id"`
-	Login  string       `json:"login"`
-	Status TargetStatus `json:"status"`
+	UserID      int64        `json:"user_id"`
+	Login       string       `json:"login"`
+	Status      TargetStatus `json:"status"`
+	ResetStatus TargetStatus `json:"reset_status"`
 }
 
 type fault string
 
 const (
-	faultNone                  fault = ""
-	faultHTTP403               fault = "http_403"
-	faultHTTP404               fault = "http_404"
-	faultRedirect              fault = "redirect"
-	faultHTTP422               fault = "http_422"
-	faultHTTP429               fault = "http_429"
-	faultSSO                   fault = "sso"
-	faultMalformedResponse     fault = "malformed_response"
-	faultTimeoutBeforeCommit   fault = "timeout_before_commit"
-	faultTimeoutAfterCommit    fault = "timeout_after_commit"
-	faultHTTP403OnSecondTarget fault = "http_403_on_second_target"
-	faultControlChanged        fault = "control_changed"
-	faultRestoreHTTP403        fault = "restore_http_403"
-	faultRestoreTimeoutBefore  fault = "restore_timeout_before"
-	faultRestoreTimeoutAfter   fault = "restore_timeout_after"
-	faultControlChangedOnReset fault = "control_changed_on_reset"
+	faultNone                   fault = ""
+	faultHTTP403                fault = "http_403"
+	faultHTTP404                fault = "http_404"
+	faultRedirect               fault = "redirect"
+	faultHTTP422                fault = "http_422"
+	faultHTTP429                fault = "http_429"
+	faultSSO                    fault = "sso"
+	faultUnexpectedDeleteStatus fault = "unexpected_delete_status"
+	faultTimeoutBeforeCommit    fault = "timeout_before_commit"
+	faultTimeoutAfterCommit     fault = "timeout_after_commit"
+	faultHTTP403OnSecondTarget  fault = "http_403_on_second_target"
+	faultControlChanged         fault = "control_changed"
+	faultRestoreHTTP403         fault = "restore_http_403"
+	faultRestoreTimeoutBefore   fault = "restore_timeout_before"
+	faultRestoreTimeoutAfter    fault = "restore_timeout_after"
+	faultControlChangedOnReset  fault = "control_changed_on_reset"
+	faultRestore403Second       fault = "restore_403_second"
+	faultRestoreSuccessNoCommit fault = "restore_success_no_commit"
+	faultControlChangedNoCommit fault = "control_changed_no_restore_commit"
+	faultRestoreNoCommitThen403 fault = "restore_no_commit_then_403"
 )

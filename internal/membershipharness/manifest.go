@@ -98,10 +98,15 @@ func validateCases(cases []Scenario) error {
 	caseIDs := make(map[string]struct{}, len(cases))
 	cohorts := make(map[CredentialCohort]struct{}, 3)
 	authorizationIDs := make(map[string]struct{})
+	teamIDs := make(map[int64]string, len(cases))
+	fixtureUserIDs := make(map[int64]string)
 	for _, scenario := range cases {
-		if err := validateScenario(scenario, caseIDs, cohorts, authorizationIDs); err != nil {
+		if err := validateScenario(scenario, caseIDs, cohorts, authorizationIDs, teamIDs, fixtureUserIDs); err != nil {
 			return err
 		}
+	}
+	if err := validateCohortPrincipalIDs(cases, fixtureUserIDs); err != nil {
+		return err
 	}
 	if len(cohorts) != 3 {
 		return errors.New("offline manifest must include App-all, App-selected, and classic PAT cohorts independently")
@@ -109,7 +114,48 @@ func validateCases(cases []Scenario) error {
 	return nil
 }
 
-func validateScenario(scenario Scenario, caseIDs map[string]struct{}, cohorts map[CredentialCohort]struct{}, authorizationIDs map[string]struct{}) error {
+func validateCohortPrincipalIDs(cases []Scenario, fixtureUserIDs map[int64]string) error {
+	appIDs := make(map[int64]string, 2)
+	installationIDs := make(map[int64]string, 2)
+	credentialRefs := make(map[string]string, len(cases))
+	for _, scenario := range cases {
+		var credentialRef string
+		switch scenario.Cohort {
+		case CohortAppAll, CohortAppSelected:
+			app := scenario.Credential.App
+			if app == nil {
+				continue
+			}
+			if previous, exists := appIDs[app.AppID]; exists {
+				return fmt.Errorf("offline manifest cases %q and %q reuse an App ID", previous, scenario.ID)
+			}
+			if previous, exists := installationIDs[app.InstallationID]; exists {
+				return fmt.Errorf("offline manifest cases %q and %q reuse an installation ID", previous, scenario.ID)
+			}
+			appIDs[app.AppID] = scenario.ID
+			installationIDs[app.InstallationID] = scenario.ID
+			credentialRef = app.TokenRef
+		case CohortClassicPAT:
+			pat := scenario.Credential.PAT
+			if pat == nil {
+				continue
+			}
+			if owner, exists := fixtureUserIDs[pat.ActorID]; exists {
+				return fmt.Errorf("offline manifest PAT actor in case %q reuses fixture user ID from case %q", scenario.ID, owner)
+			}
+			credentialRef = pat.TokenRef
+		}
+		if previous, exists := credentialRefs[credentialRef]; credentialRef != "" && exists {
+			return fmt.Errorf("offline manifest cases %q and %q reuse a credential reference", previous, scenario.ID)
+		}
+		if credentialRef != "" {
+			credentialRefs[credentialRef] = scenario.ID
+		}
+	}
+	return nil
+}
+
+func validateScenario(scenario Scenario, caseIDs map[string]struct{}, cohorts map[CredentialCohort]struct{}, authorizationIDs map[string]struct{}, teamIDs, fixtureUserIDs map[int64]string) error {
 	if strings.TrimSpace(scenario.ID) == "" {
 		return errors.New("offline manifest case ID is empty")
 	}
@@ -127,6 +173,10 @@ func validateScenario(scenario Scenario, caseIDs map[string]struct{}, cohorts ma
 	if scenario.Organization.ID <= 0 || scenario.Team.ID <= 0 || scenario.Team.OrganizationID <= 0 {
 		return fmt.Errorf("offline manifest case %q has invalid pinned resource IDs", scenario.ID)
 	}
+	if previous, exists := teamIDs[scenario.Team.ID]; exists {
+		return fmt.Errorf("offline manifest cases %q and %q reuse a team ID", previous, scenario.ID)
+	}
+	teamIDs[scenario.Team.ID] = scenario.ID
 	login := strings.ToLower(strings.TrimSpace(scenario.Organization.Login))
 	if login == "orang-gaboets" || login == "octostate-test" || scenario.Organization.ID == known247OrgID {
 		return fmt.Errorf("offline manifest case %q targets a forbidden organization", scenario.ID)
@@ -142,9 +192,44 @@ func validateScenario(scenario Scenario, caseIDs map[string]struct{}, cohorts ma
 		if err := validateTarget(scenario.ID, target, targetIDs, authorizationIDs); err != nil {
 			return err
 		}
+		if previous, exists := fixtureUserIDs[target.Identity.ID]; exists {
+			return fmt.Errorf("offline manifest cases %q and %q reuse a target or control user ID", previous, scenario.ID)
+		}
+	}
+	if err := validateMemberIdentities(scenario); err != nil {
+		return err
+	}
+	for _, target := range scenario.Targets {
+		fixtureUserIDs[target.Identity.ID] = scenario.ID
+	}
+	for _, member := range scenario.Members {
+		if previous, exists := fixtureUserIDs[member.UserID]; exists && previous != scenario.ID {
+			return fmt.Errorf("offline manifest cases %q and %q reuse a target or control user ID", previous, scenario.ID)
+		}
+		fixtureUserIDs[member.UserID] = scenario.ID
 	}
 	if err := validateSyntheticCredential(scenario); err != nil {
 		return fmt.Errorf("offline manifest case %q: %w", scenario.ID, err)
+	}
+	return nil
+}
+
+func validateMemberIdentities(scenario Scenario) error {
+	memberIDs := make(map[int64]struct{}, len(scenario.Members))
+	memberLogins := make(map[string]struct{}, len(scenario.Members))
+	for _, member := range scenario.Members {
+		if member.UserID <= 0 || !validLogin(member.Login) {
+			return fmt.Errorf("offline manifest case %q has an invalid listed member identity", scenario.ID)
+		}
+		if _, exists := memberIDs[member.UserID]; exists {
+			return fmt.Errorf("offline manifest case %q repeats listed member ID %d", scenario.ID, member.UserID)
+		}
+		login := strings.ToLower(member.Login)
+		if _, exists := memberLogins[login]; exists {
+			return fmt.Errorf("offline manifest case %q repeats listed member login %q", scenario.ID, login)
+		}
+		memberIDs[member.UserID] = struct{}{}
+		memberLogins[login] = struct{}{}
 	}
 	return nil
 }
@@ -181,6 +266,9 @@ func validateSyntheticCredential(s Scenario) error {
 	case CohortClassicPAT:
 		if s.Credential.Kind != CredentialKindPAT || s.Credential.PAT == nil || s.Credential.App != nil {
 			return errors.New("classic PAT cohort must contain only synthetic PAT evidence")
+		}
+		if !validSyntheticTokenRef(s.Credential.PAT.TokenRef) {
+			return errors.New("PAT token reference must be a non-secret synthetic identifier")
 		}
 	default:
 		return errors.New("unsupported credential cohort")

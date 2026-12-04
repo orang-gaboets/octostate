@@ -28,18 +28,26 @@ func validManifest() Manifest {
 
 func validScenario(now time.Time, cohort CredentialCohort) Scenario {
 	org := OrganizationEvidence{ID: 408000001, Login: "octostate-408-offline-fixture"}
+	cohortIndex := int64(0)
+	switch cohort {
+	case CohortAppSelected:
+		cohortIndex = 1
+	case CohortClassicPAT:
+		cohortIndex = 2
+	}
+	cohortLabel := string(cohort)
 	team := TeamEvidence{
-		ID:                 408000101,
+		ID:                 408000101 + cohortIndex,
 		OrganizationID:     org.ID,
-		Slug:               "offline-fixture",
-		CanonicalSlug:      "offline-fixture",
+		Slug:               "offline-fixture-" + cohortLabel,
+		CanonicalSlug:      "offline-fixture-" + cohortLabel,
 		ParentFieldPresent: true,
 		Children:           []int64{},
 		ChildrenComplete:   true,
 		Privacy:            "closed",
 		ExternalManagement: "manual",
 	}
-	target := TargetIdentity{ID: 408000201, Login: "offline-member"}
+	target := TargetIdentity{ID: 408000201 + cohortIndex, Login: "offline-member-" + cohortLabel}
 	member := MembershipEvidence{
 		UserID:            target.ID,
 		Login:             target.Login,
@@ -50,8 +58,8 @@ func validScenario(now time.Time, cohort CredentialCohort) Scenario {
 		Inherited:         boolPointer(false),
 	}
 	control := MembershipEvidence{
-		UserID:            408000202,
-		Login:             "offline-control",
+		UserID:            408000211 + cohortIndex,
+		Login:             "offline-control-" + cohortLabel,
 		OrganizationState: "active",
 		OrganizationRole:  "member",
 		TeamState:         "active",
@@ -67,10 +75,56 @@ func validScenario(now time.Time, cohort CredentialCohort) Scenario {
 		Membership:       member,
 	}
 	caseID := string(cohort)
+	credential := CredentialEvidence{Kind: CredentialKindApp}
+	var tokenRef string
+	var appID, installationID, patActorID int64
+	switch cohort {
+	case CohortAppAll:
+		appID, installationID = 408000301, 408000311
+		tokenRef = "synthetic-app-all-reference"
+		credential.App = &AppCredentialEvidence{
+			AppID: appID, PinnedAppID: appID,
+			InstallationID: installationID, PinnedInstallationID: installationID,
+			AccountID: org.ID, AccountType: "Organization",
+			RepositorySelection: "all", Permissions: map[string]string{"members": "write"},
+			ExpiresAt: now.Add(2 * time.Hour), TokenRef: tokenRef, ExecutionTokenRef: tokenRef,
+		}
+	case CohortAppSelected:
+		appID, installationID = 408000302, 408000312
+		tokenRef = "synthetic-app-selected-reference"
+		credential.App = &AppCredentialEvidence{
+			AppID: appID, PinnedAppID: appID,
+			InstallationID: installationID, PinnedInstallationID: installationID,
+			AccountID: org.ID, AccountType: "Organization",
+			RepositorySelection: "selected", RepositoryIDs: []int64{408000401},
+			PinnedRepositoryIDs:   []int64{408000401},
+			ExcludedRepositoryIDs: []int64{408000402},
+			Permissions:           map[string]string{"members": "write", "metadata": "read"},
+			ExpiresAt:             now.Add(2 * time.Hour), TokenRef: tokenRef, ExecutionTokenRef: tokenRef,
+		}
+	case CohortClassicPAT:
+		credential.Kind = CredentialKindPAT
+		patActorID = 408000321
+		tokenRef = "synthetic-classic-pat-reference"
+		credential.PAT = &PATCredentialEvidence{
+			ActorID: patActorID, PinnedActorID: patActorID,
+			OrganizationID: org.ID, ScopesHeader: "write:org",
+			OrganizationRole: "member", OrganizationRoleVerified: true,
+			TeamID: team.ID, TeamRole: "maintainer", TeamRoleVerified: true,
+			TokenRef: tokenRef, ExecutionTokenRef: tokenRef,
+			SSORequired: false, SSOAuthorized: true,
+			ExpiresAt: now.Add(2 * time.Hour),
+		}
+	}
 	auth := Authorization{
 		ID:             "offline-approval-remove-" + caseID,
 		APIHost:        "https://api.github.com",
 		Cohort:         cohort,
+		CredentialKind: credential.Kind,
+		CredentialRef:  tokenRef,
+		AppID:          appID,
+		InstallationID: installationID,
+		PATActorID:     patActorID,
 		OrganizationID: org.ID,
 		TeamID:         team.ID,
 		UserID:         target.ID,
@@ -84,37 +138,6 @@ func validScenario(now time.Time, cohort CredentialCohort) Scenario {
 	reset.ID = "offline-approval-restore-" + caseID
 	reset.Operation = "restore"
 	reset.Effect = "restore only the pinned direct membership"
-	credential := CredentialEvidence{Kind: CredentialKindApp}
-	switch cohort {
-	case CohortAppAll:
-		credential.App = &AppCredentialEvidence{
-			AppID: 408000301, PinnedAppID: 408000301,
-			InstallationID: 408000311, PinnedInstallationID: 408000311,
-			AccountID: org.ID, AccountType: "Organization",
-			RepositorySelection: "all", Permissions: map[string]string{"members": "write"},
-			ExpiresAt: now.Add(2 * time.Hour), TokenRef: "synthetic-app-all-reference", ExecutionTokenRef: "synthetic-app-all-reference",
-		}
-	case CohortAppSelected:
-		credential.App = &AppCredentialEvidence{
-			AppID: 408000302, PinnedAppID: 408000302,
-			InstallationID: 408000312, PinnedInstallationID: 408000312,
-			AccountID: org.ID, AccountType: "Organization",
-			RepositorySelection: "selected", RepositoryIDs: []int64{408000401},
-			PinnedRepositoryIDs:   []int64{408000401},
-			ExcludedRepositoryIDs: []int64{408000402},
-			Permissions:           map[string]string{"members": "write", "metadata": "read"},
-			ExpiresAt:             now.Add(2 * time.Hour), TokenRef: "synthetic-app-selected-reference", ExecutionTokenRef: "synthetic-app-selected-reference",
-		}
-	case CohortClassicPAT:
-		credential.Kind = CredentialKindPAT
-		credential.PAT = &PATCredentialEvidence{
-			ActorID: 408000321, PinnedActorID: 408000321,
-			OrganizationID: org.ID,
-			ScopesHeader:   "write:org", ActorRole: "maintainer", ActorRoleVerified: true,
-			SSORequired: false, SSOAuthorized: true,
-			ExpiresAt: now.Add(2 * time.Hour),
-		}
-	}
 	return Scenario{
 		ID:              caseID,
 		Cohort:          cohort,
@@ -144,6 +167,9 @@ func TestRunOfflineCompletesEachCredentialCohortAndRedactsSyntheticCredentials(t
 	if len(report.Cases) != 3 {
 		t.Fatalf("case count = %d, want 3", len(report.Cases))
 	}
+	if report.EvidenceMode != evidenceModePredecoded {
+		t.Fatalf("evidence mode = %q, want %q", report.EvidenceMode, evidenceModePredecoded)
+	}
 	for _, got := range report.Cases {
 		if got.Status != StatusSimulatedPass {
 			t.Errorf("case %s status = %q, want %q", got.ID, got.Status, StatusSimulatedPass)
@@ -154,12 +180,15 @@ func TestRunOfflineCompletesEachCredentialCohortAndRedactsSyntheticCredentials(t
 		if got.DeleteRequests != 1 || got.RestoreRequests != 1 {
 			t.Errorf("case %s mutations = delete:%d restore:%d, want one each", got.ID, got.DeleteRequests, got.RestoreRequests)
 		}
+		if len(got.Targets) != 1 || got.Targets[0].ResetStatus != TargetCompleted {
+			t.Errorf("case %s reset target outcomes = %#v, want a completed reset", got.ID, got.Targets)
+		}
 	}
 	encoded, err := json.Marshal(report)
 	if err != nil {
 		t.Fatalf("marshal report: %v", err)
 	}
-	for _, forbidden := range []string{"synthetic-app-all-reference", "synthetic-app-selected-reference", "write:org", "Bearer ", "private_key"} {
+	for _, forbidden := range []string{"synthetic-app-all-reference", "synthetic-app-selected-reference", "synthetic-classic-pat-reference", "write:org", "Bearer ", "private_key"} {
 		if strings.Contains(string(encoded), forbidden) {
 			t.Errorf("report contains sensitive or credential evidence %q: %s", forbidden, encoded)
 		}
@@ -175,7 +204,14 @@ func TestRunOfflineRejectsInvalidManifestBeforeRunningCases(t *testing.T) {
 		{name: "non GitHub API host", mutate: func(m *Manifest) { m.APIHost = "https://example.invalid" }},
 		{name: "empty allowlist", mutate: func(m *Manifest) { m.AllowedOrganizationIDs = nil }},
 		{name: "duplicate case IDs", mutate: func(m *Manifest) { m.Cases[1].ID = m.Cases[0].ID }},
+		{name: "duplicate cohort team ID", mutate: func(m *Manifest) { m.Cases[1].Team.ID = m.Cases[0].Team.ID }},
+		{name: "duplicate cohort target ID", mutate: func(m *Manifest) { m.Cases[1].Targets[0].Identity.ID = m.Cases[0].Targets[0].Identity.ID }},
+		{name: "duplicate cohort control ID", mutate: func(m *Manifest) { m.Cases[1].Members[1].UserID = m.Cases[0].Members[1].UserID }},
 		{name: "replayed authorization ID", mutate: func(m *Manifest) { m.Cases[1].Targets[0].Authorization.ID = m.Cases[0].Targets[0].Authorization.ID }},
+		{name: "shared App principal", mutate: func(m *Manifest) { m.Cases[1].Credential.App.AppID = m.Cases[0].Credential.App.AppID }},
+		{name: "shared installation principal", mutate: func(m *Manifest) { m.Cases[1].Credential.App.InstallationID = m.Cases[0].Credential.App.InstallationID }},
+		{name: "shared cohort credential reference", mutate: func(m *Manifest) { m.Cases[1].Credential.App.TokenRef = m.Cases[0].Credential.App.TokenRef }},
+		{name: "PAT actor overlaps fixture identity", mutate: func(m *Manifest) { m.Cases[2].Credential.PAT.ActorID = m.Cases[0].Targets[0].Identity.ID }},
 		{name: "credential reference is not synthetic", mutate: func(m *Manifest) { m.Cases[0].Credential.App.TokenRef = "synthetic-bearer value" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -194,8 +230,8 @@ func TestOfflineEligibilityRejectsCredentialEvidenceOutsideApprovedCeilings(t *t
 		cohort CredentialCohort
 		mutate func(*Scenario)
 	}{
-		{name: "wrong App ID", cohort: CohortAppAll, mutate: func(s *Scenario) { s.Credential.App.AppID++ }},
-		{name: "wrong installation ID", cohort: CohortAppAll, mutate: func(s *Scenario) { s.Credential.App.InstallationID++ }},
+		{name: "wrong App ID", cohort: CohortAppAll, mutate: func(s *Scenario) { s.Credential.App.AppID += 10 }},
+		{name: "wrong installation ID", cohort: CohortAppAll, mutate: func(s *Scenario) { s.Credential.App.InstallationID += 10 }},
 		{name: "wrong installation organization", cohort: CohortAppAll, mutate: func(s *Scenario) { s.Credential.App.AccountID++ }},
 		{name: "suspended installation", cohort: CohortAppAll, mutate: func(s *Scenario) { s.Credential.App.Suspended = true }},
 		{name: "missing Members write", cohort: CohortAppAll, mutate: func(s *Scenario) { s.Credential.App.Permissions["members"] = "read" }},
@@ -223,7 +259,11 @@ func TestOfflineEligibilityRejectsCredentialEvidenceOutsideApprovedCeilings(t *t
 		{name: "PAT scope missing", cohort: CohortClassicPAT, mutate: func(s *Scenario) { s.Credential.PAT.ScopesHeader = "read:org" }},
 		{name: "PAT extra scope", cohort: CohortClassicPAT, mutate: func(s *Scenario) { s.Credential.PAT.ScopesHeader = "write:org, repo" }},
 		{name: "PAT malformed scope list", cohort: CohortClassicPAT, mutate: func(s *Scenario) { s.Credential.PAT.ScopesHeader = "write:org," }},
-		{name: "PAT actor role unverified", cohort: CohortClassicPAT, mutate: func(s *Scenario) { s.Credential.PAT.ActorRoleVerified = false }},
+		{name: "PAT team member lacks removal authority", cohort: CohortClassicPAT, mutate: func(s *Scenario) { s.Credential.PAT.TeamRole = "member" }},
+		{name: "PAT team role for wrong team", cohort: CohortClassicPAT, mutate: func(s *Scenario) { s.Credential.PAT.TeamID++ }},
+		{name: "PAT team role unverified", cohort: CohortClassicPAT, mutate: func(s *Scenario) { s.Credential.PAT.TeamRoleVerified = false }},
+		{name: "PAT organization role unverified", cohort: CohortClassicPAT, mutate: func(s *Scenario) { s.Credential.PAT.OrganizationRoleVerified = false }},
+		{name: "PAT token reference changed before execution", cohort: CohortClassicPAT, mutate: func(s *Scenario) { s.Credential.PAT.ExecutionTokenRef = "synthetic-replacement-token" }},
 		{name: "PAT SSO required but unauthorized", cohort: CohortClassicPAT, mutate: func(s *Scenario) { s.Credential.PAT.SSORequired, s.Credential.PAT.SSOAuthorized = true, false }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -239,6 +279,21 @@ func TestOfflineEligibilityRejectsCredentialEvidenceOutsideApprovedCeilings(t *t
 				t.Fatalf("result = %#v, want ineligible with zero DELETEs", result)
 			}
 		})
+	}
+}
+
+func TestVerifiedOrganizationOwnerIsAnEligiblePATActor(t *testing.T) {
+	manifest := validManifest()
+	pat := scenarioByCohort(t, &manifest, CohortClassicPAT).Credential.PAT
+	pat.OrganizationRole = "owner"
+	pat.TeamRole = "member"
+	report, err := RunOffline(context.Background(), manifest)
+	if err != nil {
+		t.Fatalf("RunOffline returned error: %v", err)
+	}
+	result := caseResult(t, report, string(CohortClassicPAT))
+	if result.Status != StatusSimulatedPass || !result.Restored {
+		t.Fatalf("verified owner PAT result = %#v, want simulated pass", result)
 	}
 }
 
@@ -328,6 +383,38 @@ func TestVerifiedAbsenceRequiresCompleteConsistentReads(t *testing.T) {
 	}
 }
 
+func TestTargetedMembershipReadErrorsDoNotEstablishEligibilityOrAbsence(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		nil    bool
+	}{
+		{name: "forbidden", status: http.StatusForbidden},
+		{name: "generic not found conflicts with complete list", status: http.StatusNotFound},
+		{name: "redirect", status: http.StatusFound},
+		{name: "unprocessable", status: http.StatusUnprocessableEntity},
+		{name: "rate limited", status: http.StatusTooManyRequests},
+		{name: "malformed successful response", status: http.StatusOK, nil: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := validManifest()
+			target := &manifest.Cases[0].Targets[0]
+			target.TargetedStatus = tc.status
+			if tc.nil {
+				target.TargetedMembership = nil
+			}
+			report, err := RunOffline(context.Background(), manifest)
+			if err != nil {
+				t.Fatalf("RunOffline returned error: %v", err)
+			}
+			result := caseResult(t, report, string(CohortAppAll))
+			if result.Status != StatusUnresolved || result.DeleteRequests != 0 {
+				t.Fatalf("result = %#v, want unresolved with zero DELETEs", result)
+			}
+		})
+	}
+}
+
 func TestControlMembershipIsRequiredForMutationAndVerifiedAfterward(t *testing.T) {
 	t.Run("missing control", func(t *testing.T) {
 		manifest := validManifest()
@@ -362,11 +449,14 @@ func TestResetFailuresAreReportedWithoutRetry(t *testing.T) {
 		fault      fault
 		wantStatus CaseStatus
 		wantReason string
+		wantReset  TargetStatus
 	}{
-		{name: "403", fault: faultRestoreHTTP403, wantStatus: StatusFailed, wantReason: "restore_offline_http_403"},
-		{name: "timeout before commit", fault: faultRestoreTimeoutBefore, wantStatus: StatusUncertain, wantReason: "restore_outcome_uncertain"},
-		{name: "timeout after commit", fault: faultRestoreTimeoutAfter, wantStatus: StatusUncertain, wantReason: "restore_outcome_uncertain"},
-		{name: "control changes during reset", fault: faultControlChangedOnReset, wantStatus: StatusUncertain, wantReason: "control_state_changed"},
+		{name: "403", fault: faultRestoreHTTP403, wantStatus: StatusFailed, wantReason: "restore_offline_http_403", wantReset: TargetFailed},
+		{name: "timeout before commit", fault: faultRestoreTimeoutBefore, wantStatus: StatusUncertain, wantReason: "restore_outcome_uncertain", wantReset: TargetUncertain},
+		{name: "timeout after commit", fault: faultRestoreTimeoutAfter, wantStatus: StatusUncertain, wantReason: "restore_outcome_uncertain", wantReset: TargetUncertain},
+		{name: "control changes during reset", fault: faultControlChangedOnReset, wantStatus: StatusUncertain, wantReason: "control_state_changed", wantReset: TargetCompleted},
+		{name: "success response without restored state", fault: faultRestoreSuccessNoCommit, wantStatus: StatusUncertain, wantReason: "restore_state_unverified", wantReset: TargetUncertain},
+		{name: "control changes and target stays absent", fault: faultControlChangedNoCommit, wantStatus: StatusUncertain, wantReason: "control_state_changed", wantReset: TargetUncertain},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			manifest := validManifest()
@@ -379,8 +469,77 @@ func TestResetFailuresAreReportedWithoutRetry(t *testing.T) {
 			if result.Status != tc.wantStatus || result.Reason != tc.wantReason || result.DeleteRequests != 1 || result.RestoreRequests != 1 {
 				t.Fatalf("result = %#v, want reset status %q reason %q and exactly one reset request", result, tc.wantStatus, tc.wantReason)
 			}
+			if result.Targets[0].ResetStatus != tc.wantReset {
+				t.Fatalf("reset target status = %q, want %q", result.Targets[0].ResetStatus, tc.wantReset)
+			}
 		})
 	}
+}
+
+func TestPartialResetReportsCompletedFailedAndUnattemptedTargets(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		fault     fault
+		wantReset []TargetStatus
+	}{
+		{name: "first restore completed", fault: faultRestore403Second, wantReset: []TargetStatus{TargetCompleted, TargetFailed, TargetUnattempted}},
+		{name: "first success did not restore state", fault: faultRestoreNoCommitThen403, wantReset: []TargetStatus{TargetUncertain, TargetFailed, TargetUnattempted}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := validManifest()
+			scenario := &manifest.Cases[0]
+			addTwoExtraTargets(t, scenario)
+			scenario.fault = tc.fault
+
+			report, err := RunOffline(context.Background(), manifest)
+			if err != nil {
+				t.Fatalf("RunOffline returned error: %v", err)
+			}
+			result := caseResult(t, report, string(CohortAppAll))
+			if result.Status != StatusFailed || result.DeleteRequests != 3 || result.RestoreRequests != 2 || result.Restored {
+				t.Fatalf("partial reset result = %#v, want failed after two resets and no full restore", result)
+			}
+			for i, status := range tc.wantReset {
+				if result.Targets[i].ResetStatus != status {
+					t.Errorf("target %d reset status = %q, want %q", i, result.Targets[i].ResetStatus, status)
+				}
+			}
+		})
+	}
+}
+
+func addTwoExtraTargets(t *testing.T, scenario *Scenario) {
+	t.Helper()
+	second := scenario.Targets[0]
+	second.Identity = TargetIdentity{ID: 408000251, Login: "offline-member-two"}
+	second.Authorization = rebindAuthorization(second.Authorization, second.Identity, "remove", "offline-approval-remove-two")
+	second.ResetAuthorization = rebindAuthorization(second.ResetAuthorization, second.Identity, "restore", "offline-approval-restore-two")
+	second.TargetedMembership = &MembershipEvidence{
+		UserID: second.Identity.ID, Login: second.Identity.Login,
+		OrganizationState: "active", OrganizationRole: "member", TeamState: "active", TeamRole: "member", Inherited: boolPointer(false),
+	}
+	second.Revalidation = &RevalidationEvidence{
+		OrganizationID: scenario.Organization.ID, TeamID: scenario.Team.ID,
+		ParentID: scenario.Team.ParentID, Children: append([]int64(nil), scenario.Team.Children...),
+		ChildrenComplete: scenario.Team.ChildrenComplete, Membership: *second.TargetedMembership,
+	}
+	scenario.Targets = append(scenario.Targets, second)
+	scenario.Members = append(scenario.Members, *second.TargetedMembership)
+	third := second
+	third.Identity = TargetIdentity{ID: 408000252, Login: "offline-member-three"}
+	third.Authorization = rebindAuthorization(third.Authorization, third.Identity, "remove", "offline-approval-remove-three")
+	third.ResetAuthorization = rebindAuthorization(third.ResetAuthorization, third.Identity, "restore", "offline-approval-restore-three")
+	third.TargetedMembership = &MembershipEvidence{
+		UserID: third.Identity.ID, Login: third.Identity.Login,
+		OrganizationState: "active", OrganizationRole: "member", TeamState: "active", TeamRole: "member", Inherited: boolPointer(false),
+	}
+	third.Revalidation = &RevalidationEvidence{
+		OrganizationID: scenario.Organization.ID, TeamID: scenario.Team.ID,
+		ParentID: scenario.Team.ParentID, Children: append([]int64(nil), scenario.Team.Children...),
+		ChildrenComplete: scenario.Team.ChildrenComplete, Membership: *third.TargetedMembership,
+	}
+	scenario.Targets = append(scenario.Targets, third)
+	scenario.Members = append(scenario.Members, *third.TargetedMembership)
 }
 
 func TestMissingAndNullMembershipOriginAreUnresolved(t *testing.T) {
@@ -452,7 +611,7 @@ func TestMutationFailuresStopWithoutRetryFallbackOrAutomaticRestore(t *testing.T
 		{name: "422", fault: faultHTTP422, wantStatus: StatusFailed},
 		{name: "429", fault: faultHTTP429, wantStatus: StatusFailed},
 		{name: "SSO", fault: faultSSO, wantStatus: StatusFailed},
-		{name: "malformed response", fault: faultMalformedResponse, wantStatus: StatusUncertain},
+		{name: "unexpected success status", fault: faultUnexpectedDeleteStatus, wantStatus: StatusUncertain},
 		{name: "timeout before commit", fault: faultTimeoutBeforeCommit, wantStatus: StatusUncertain},
 		{name: "timeout after commit", fault: faultTimeoutAfterCommit, wantStatus: StatusUncertain},
 	} {
@@ -478,7 +637,7 @@ func TestPreflightValidatesWholeBatchBeforeFirstMutationAndStopsAtFirstUncertain
 	m := validManifest()
 	s := &m.Cases[0]
 	second := s.Targets[0]
-	second.Identity = TargetIdentity{ID: 408000203, Login: "offline-member-two"}
+	second.Identity = TargetIdentity{ID: 408000251, Login: "offline-member-two"}
 	second.Authorization = rebindAuthorization(second.Authorization, second.Identity, "remove", "offline-approval-remove-two")
 	second.ResetAuthorization = rebindAuthorization(second.ResetAuthorization, second.Identity, "restore", "offline-approval-restore-two")
 	second.TargetedMembership = &MembershipEvidence{
@@ -493,7 +652,7 @@ func TestPreflightValidatesWholeBatchBeforeFirstMutationAndStopsAtFirstUncertain
 	s.Targets = append(s.Targets, second)
 	s.Members = append(s.Members, *second.TargetedMembership)
 	third := second
-	third.Identity = TargetIdentity{ID: 408000204, Login: "offline-member-three"}
+	third.Identity = TargetIdentity{ID: 408000252, Login: "offline-member-three"}
 	third.Authorization = rebindAuthorization(third.Authorization, third.Identity, "remove", "offline-approval-remove-three")
 	third.ResetAuthorization = rebindAuthorization(third.ResetAuthorization, third.Identity, "restore", "offline-approval-restore-three")
 	third.TargetedMembership = &MembershipEvidence{
@@ -555,6 +714,50 @@ func TestApprovalBindingRejectsStaleMismatchAndReplay(t *testing.T) {
 			result := caseResult(t, got, string(CohortAppAll))
 			if result.Status != StatusIneligible || result.DeleteRequests != 0 {
 				t.Fatalf("result = %#v, want rejected authorization with zero DELETEs", result)
+			}
+		})
+	}
+}
+
+func TestAuthorizationBindsExactCredentialPrincipalAndReference(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		cohort     CredentialCohort
+		mutate     func(*Scenario)
+		wantReason string
+	}{
+		{name: "App ID in receipt", cohort: CohortAppAll, mutate: func(s *Scenario) { s.Targets[0].Authorization.AppID++ }, wantReason: "authorization_credential_mismatch"},
+		{name: "installation ID in receipt", cohort: CohortAppAll, mutate: func(s *Scenario) { s.Targets[0].Authorization.InstallationID++ }, wantReason: "authorization_credential_mismatch"},
+		{name: "App token ref in receipt", cohort: CohortAppAll, mutate: func(s *Scenario) { s.Targets[0].Authorization.CredentialRef = "synthetic-other-app-token" }, wantReason: "authorization_credential_mismatch"},
+		{name: "valid replacement App principal", cohort: CohortAppAll, mutate: func(s *Scenario) {
+			s.Credential.App.AppID += 10
+			s.Credential.App.PinnedAppID += 10
+			s.Credential.App.InstallationID += 10
+			s.Credential.App.PinnedInstallationID += 10
+		}, wantReason: "authorization_credential_mismatch"},
+		{name: "PAT actor ID in receipt", cohort: CohortClassicPAT, mutate: func(s *Scenario) { s.Targets[0].Authorization.PATActorID++ }, wantReason: "authorization_credential_mismatch"},
+		{name: "PAT token ref in receipt", cohort: CohortClassicPAT, mutate: func(s *Scenario) { s.Targets[0].Authorization.CredentialRef = "synthetic-other-pat-token" }, wantReason: "authorization_credential_mismatch"},
+		{name: "App reset principal in receipt", cohort: CohortAppAll, mutate: func(s *Scenario) { s.Targets[0].ResetAuthorization.InstallationID++ }},
+		{name: "PAT reset principal in receipt", cohort: CohortClassicPAT, mutate: func(s *Scenario) { s.Targets[0].ResetAuthorization.PATActorID++ }},
+		{name: "valid replacement PAT principal", cohort: CohortClassicPAT, mutate: func(s *Scenario) {
+			s.Credential.PAT.ActorID++
+			s.Credential.PAT.PinnedActorID++
+		}, wantReason: "authorization_credential_mismatch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := validManifest()
+			scenario := scenarioByCohort(t, &manifest, tc.cohort)
+			tc.mutate(scenario)
+			report, err := RunOffline(context.Background(), manifest)
+			if err != nil {
+				t.Fatalf("RunOffline returned error: %v", err)
+			}
+			result := caseResult(t, report, string(tc.cohort))
+			if tc.wantReason == "" {
+				tc.wantReason = "reset_authorization_credential_mismatch"
+			}
+			if result.Status != StatusIneligible || result.Reason != tc.wantReason || result.DeleteRequests != 0 {
+				t.Fatalf("result = %#v, want exact-principal rejection before mutation", result)
 			}
 		})
 	}
@@ -669,6 +872,9 @@ func TestOfflineReportsAreStableAndOrdered(t *testing.T) {
 }
 
 func TestMalformedManifestJSONIsRejected(t *testing.T) {
+	if _, err := DecodeManifest(strings.NewReader("{")); err == nil {
+		t.Fatal("DecodeManifest accepted malformed JSON")
+	}
 	if _, err := DecodeManifest(strings.NewReader(`{"schema_version":1,"token":"not-accepted"}`)); err == nil {
 		t.Fatal("DecodeManifest accepted unknown credential field")
 	}

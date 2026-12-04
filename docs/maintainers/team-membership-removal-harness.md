@@ -9,12 +9,13 @@ a production removal command. It does not contact GitHub, accept credential
 material, mint or refresh tokens, or infer that a live GitHub action is safe.
 
 The command accepts only a local `--manifest` path. The API host and numeric
-membership route are fixed in code. Every HTTP request is sent through an
+membership route are fixed in code. Every mutation request is sent through an
 explicit in-memory transport that rejects other hosts, routes, and methods; no
 default HTTP transport is available as a fallback. The checked-in manifest
-contains synthetic IDs and approval receipts for the three independent
-credential cohorts: GitHub App with all repositories, GitHub App with selected
-repositories, and a classic PAT.
+contains separate synthetic team, target, and control IDs plus approval
+receipts for each cohort: GitHub App with all repositories, GitHub App with
+selected repositories, and a classic PAT. They share only the synthetic test
+organization ID, as the eventual disposable environment will.
 
 The manifest is evidence for exercising the harness. Its synthetic approval
 receipts are not real approvals, and its credential fields do not contain
@@ -32,11 +33,12 @@ go run ./cmd/team-membership-harness \
 ```
 
 The command writes a deterministic JSON report to stdout and diagnostics to
-stderr. It exits 0 when all cohort cases pass or are already verified absent,
-1 when the report includes an ineligible, unresolved, failed, or uncertain
-case, and 2 for invalid arguments, an unreadable or invalid manifest, or a
-report-write error. The report contains safe status and reason codes, not
-credential or authorization values.
+stderr. The report labels its read evidence as
+`predecoded_offline_fixture`. It exits 0 when all cohort cases pass or are
+already verified absent, 1 when the report includes an ineligible, unresolved,
+failed, or uncertain case, and 2 for invalid arguments, an unreadable or
+invalid manifest, or a report-write error. The report contains safe status and
+reason codes, not credential or authorization values.
 
 ## Safety checks modeled
 
@@ -52,11 +54,16 @@ roles are ineligible.
 
 The App cohorts bind the actual App and installation identities to pinned IDs,
 check the organization account, reject suspended installations, require
-effective `members: write`, enforce the repository selection, and require the
-same synthetic token reference at preflight and execution. The classic PAT
-case checks the pinned actor, verified organization role, SSO evidence, expiry,
-and the exact `write:org` scope ceiling. Every case must have enough credential
-and authorization runway to cover its synthetic operation window.
+effective `members: write`, enforce the repository selection, and bind both
+operation receipts to the same synthetic token reference and App principal. The
+classic PAT case binds both receipts to a synthetic token reference and actor,
+checks the verified organization role and role on the exact team, SSO evidence,
+expiry, and the exact `write:org` scope ceiling. Only a verified team
+maintainer or organization owner is eligible for the PAT case, matching
+GitHub's [team membership guidance](https://docs.github.com/en/organizations/organizing-members-into-teams#removing-organization-members-from-a-team)
+and [REST endpoint requirements](https://docs.github.com/en/rest/teams/members?apiVersion=2022-11-28#remove-team-membership-for-a-user).
+Every case must have enough credential and authorization runway to cover its
+synthetic operation window.
 
 The runner preflights the entire target batch before the first simulated
 mutation. It builds the numeric-ID route, refuses redirects, and stops on
@@ -65,11 +72,24 @@ cleanup. It verifies that the target was removed while the control membership
 was preserved, checks the repeated preflight as a no-op, and restores only
 under the separate synthetic reset authorization. A complete, consistent
 absence is reported as satisfied without a DELETE; a generic 404 or incomplete
-view remains unresolved.
+view remains unresolved. Removal and reset outcomes are recorded per target so
+a partial reset identifies completed, failed or uncertain, and unattempted
+targets.
+
+The manifest supplies already-decoded read evidence. This harness checks how
+the preflight classifies member pages, targeted reads, hierarchy, and
+revalidation fields, but it does not implement or exercise GitHub GET
+pagination, Link headers, raw read-response parsing, or live credential reads.
+The mutation transport simulates write responses only. These results are not
+evidence that a future live reader handles malformed pages, permission failures,
+or changed remote state correctly. A live path requires an independently
+reviewed read adapter and offline tests for its raw response and pagination
+behavior first.
 
 The transport can simulate 403, SSO-required 403, generic 404, redirect, 422,
-429, malformed response, and timeout before or after a synthetic commit. These
-results describe only the offline model. In particular, an `offline_http_403`
+429, an unexpected DELETE success status, and timeout before or after a
+synthetic commit. These results describe only the offline model. In particular,
+an `offline_http_403`
 or `offline_sso_required` result does not establish GitHub synchronization,
 server behavior, or the cause of a live authorization failure. Visibility or
 identity evidence missing from the manifest remains unresolved; the harness

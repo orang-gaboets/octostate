@@ -35,8 +35,8 @@
       "team": {
         "id": 408000101,
         "organization_id": 408000001,
-        "slug": "offline-fixture",
-        "canonical_slug": "offline-fixture",
+        "slug": "offline-fixture-app-all",
+        "canonical_slug": "offline-fixture-app-all",
         "parent_field_present": true,
         "parent_id": null,
         "children": [],
@@ -47,7 +47,7 @@
       "members": [
         {
           "user_id": 408000201,
-          "login": "offline-member",
+          "login": "offline-member-app-all",
           "organization_state": "active",
           "organization_role": "member",
           "team_state": "active",
@@ -55,8 +55,8 @@
           "inherited": false
         },
         {
-          "user_id": 408000202,
-          "login": "offline-control",
+          "user_id": 408000211,
+          "login": "offline-control-app-all",
           "organization_state": "active",
           "organization_role": "member",
           "team_state": "active",
@@ -70,12 +70,12 @@
         {
           "identity": {
             "id": 408000201,
-            "login": "offline-member"
+            "login": "offline-member-app-all"
           },
           "targeted_status": 200,
           "targeted_membership": {
             "user_id": 408000201,
-            "login": "offline-member",
+            "login": "offline-member-app-all",
             "organization_state": "active",
             "organization_role": "member",
             "team_state": "active",
@@ -90,7 +90,7 @@
             "children_complete": true,
             "membership": {
               "user_id": 408000201,
-              "login": "offline-member",
+              "login": "offline-member-app-all",
               "organization_state": "active",
               "organization_role": "member",
               "team_state": "active",
@@ -109,7 +109,11 @@
             "effect": "remove only the pinned direct membership",
             "window_start": "2026-12-05T03:59:00Z",
             "window_end": "2026-12-05T05:00:00Z",
-            "reset_plan": "verify target and retained control, then restore the pinned target"
+            "reset_plan": "verify target and retained control, then restore the pinned target",
+            "credential_kind": "github-app",
+            "credential_ref": "synthetic-app-all-reference",
+            "app_id": 408000301,
+            "installation_id": 408000311
           },
           "reset_authorization": {
             "id": "offline-approval-restore-app-all",
@@ -122,7 +126,11 @@
             "effect": "restore only the pinned direct membership",
             "window_start": "2026-12-05T03:59:00Z",
             "window_end": "2026-12-05T05:00:00Z",
-            "reset_plan": "verify target and retained control, then restore the pinned target"
+            "reset_plan": "verify target and retained control, then restore the pinned target",
+            "credential_kind": "github-app",
+            "credential_ref": "synthetic-app-all-reference",
+            "app_id": 408000301,
+            "installation_id": 408000311
           }
         }
       ]
@@ -164,10 +172,10 @@
         "login": "octostate-408-offline-fixture"
       },
       "team": {
-        "id": 408000101,
+        "id": 408000102,
         "organization_id": 408000001,
-        "slug": "offline-fixture",
-        "canonical_slug": "offline-fixture",
+        "slug": "offline-fixture-app-selected",
+        "canonical_slug": "offline-fixture-app-selected",
         "parent_field_present": true,
         "parent_id": null,
         "children": [],
@@ -177,8 +185,8 @@
       },
       "members": [
         {
-          "user_id": 408000201,
-          "login": "offline-member",
+          "user_id": 408000202,
+          "login": "offline-member-app-selected",
           "organization_state": "active",
           "organization_role": "member",
           "team_state": "active",
@@ -186,8 +194,8 @@
           "inherited": false
         },
         {
-          "user_id": 408000202,
-          "login": "offline-control",
+          "user_id": 408000212,
+          "login": "offline-control-app-selected",
           "organization_state": "active",
           "organization_role": "member",
           "team_state": "active",
@@ -200,13 +208,13 @@
       "targets": [
         {
           "identity": {
-            "id": 408000201,
-            "login": "offline-member"
+            "id": 408000202,
+            "login": "offline-member-app-selected"
           },
           "targeted_status": 200,
           "targeted_membership": {
-            "user_id": 408000201,
-            "login": "offline-member",
+            "user_id": 408000202,
+            "login": "offline-member-app-selected",
             "organization_state": "active",
             "organization_role": "member",
             "team_state": "active",
@@ -215,13 +223,13 @@
           },
           "revalidation": {
             "organization_id": 408000001,
-            "team_id": 408000101,
+            "team_id": 408000102,
             "parent_id": null,
             "children": [],
             "children_complete": true,
             "membership": {
-              "user_id": 408000201,
-              "login": "offline-member",
+              "user_id": 408000202,
+              "login": "offline-member-app-selected",
               "organization_state": "active",
               "organization_role": "member",
               "team_state": "active",
@@ -234,26 +242,34 @@
             "api_host": "https://api.github.com",
             "cohort": "app-selected",
             "organization_id": 408000001,
-            "team_id": 408000101,
-            "user_id": 408000201,
+            "team_id": 408000102,
+            "user_id": 408000202,
             "operation": "remove",
             "effect": "remove only the pinned direct membership",
             "window_start": "2026-12-05T03:59:00Z",
             "window_end": "2026-12-05T05:00:00Z",
-            "reset_plan": "verify target and retained control, then restore the pinned target"
+            "reset_plan": "verify target and retained control, then restore the pinned target",
+            "credential_kind": "github-app",
+            "credential_ref": "synthetic-app-selected-reference",
+            "app_id": 408000302,
+            "installation_id": 408000312
           },
           "reset_authorization": {
             "id": "offline-approval-restore-app-selected",
             "api_host": "https://api.github.com",
             "cohort": "app-selected",
             "organization_id": 408000001,
-            "team_id": 408000101,
-            "user_id": 408000201,
+            "team_id": 408000102,
+            "user_id": 408000202,
             "operation": "restore",
             "effect": "restore only the pinned direct membership",
             "window_start": "2026-12-05T03:59:00Z",
             "window_end": "2026-12-05T05:00:00Z",
-            "reset_plan": "verify target and retained control, then restore the pinned target"
+            "reset_plan": "verify target and retained control, then restore the pinned target",
+            "credential_kind": "github-app",
+            "credential_ref": "synthetic-app-selected-reference",
+            "app_id": 408000302,
+            "installation_id": 408000312
           }
         }
       ]
@@ -268,11 +284,16 @@
           "pinned_actor_id": 408000321,
           "organization_id": 408000001,
           "scopes_header": "write:org",
-          "actor_role": "maintainer",
-          "actor_role_verified": true,
           "sso_required": false,
           "sso_authorized": true,
-          "expires_at": "2026-12-05T06:00:00Z"
+          "expires_at": "2026-12-05T06:00:00Z",
+          "organization_role": "member",
+          "organization_role_verified": true,
+          "team_id": 408000103,
+          "team_role": "maintainer",
+          "team_role_verified": true,
+          "token_ref": "synthetic-classic-pat-reference",
+          "execution_token_ref": "synthetic-classic-pat-reference"
         }
       },
       "organization": {
@@ -280,10 +301,10 @@
         "login": "octostate-408-offline-fixture"
       },
       "team": {
-        "id": 408000101,
+        "id": 408000103,
         "organization_id": 408000001,
-        "slug": "offline-fixture",
-        "canonical_slug": "offline-fixture",
+        "slug": "offline-fixture-classic-pat",
+        "canonical_slug": "offline-fixture-classic-pat",
         "parent_field_present": true,
         "parent_id": null,
         "children": [],
@@ -293,8 +314,8 @@
       },
       "members": [
         {
-          "user_id": 408000201,
-          "login": "offline-member",
+          "user_id": 408000203,
+          "login": "offline-member-classic-pat",
           "organization_state": "active",
           "organization_role": "member",
           "team_state": "active",
@@ -302,8 +323,8 @@
           "inherited": false
         },
         {
-          "user_id": 408000202,
-          "login": "offline-control",
+          "user_id": 408000213,
+          "login": "offline-control-classic-pat",
           "organization_state": "active",
           "organization_role": "member",
           "team_state": "active",
@@ -316,13 +337,13 @@
       "targets": [
         {
           "identity": {
-            "id": 408000201,
-            "login": "offline-member"
+            "id": 408000203,
+            "login": "offline-member-classic-pat"
           },
           "targeted_status": 200,
           "targeted_membership": {
-            "user_id": 408000201,
-            "login": "offline-member",
+            "user_id": 408000203,
+            "login": "offline-member-classic-pat",
             "organization_state": "active",
             "organization_role": "member",
             "team_state": "active",
@@ -331,13 +352,13 @@
           },
           "revalidation": {
             "organization_id": 408000001,
-            "team_id": 408000101,
+            "team_id": 408000103,
             "parent_id": null,
             "children": [],
             "children_complete": true,
             "membership": {
-              "user_id": 408000201,
-              "login": "offline-member",
+              "user_id": 408000203,
+              "login": "offline-member-classic-pat",
               "organization_state": "active",
               "organization_role": "member",
               "team_state": "active",
@@ -350,26 +371,32 @@
             "api_host": "https://api.github.com",
             "cohort": "classic-pat",
             "organization_id": 408000001,
-            "team_id": 408000101,
-            "user_id": 408000201,
+            "team_id": 408000103,
+            "user_id": 408000203,
             "operation": "remove",
             "effect": "remove only the pinned direct membership",
             "window_start": "2026-12-05T03:59:00Z",
             "window_end": "2026-12-05T05:00:00Z",
-            "reset_plan": "verify target and retained control, then restore the pinned target"
+            "reset_plan": "verify target and retained control, then restore the pinned target",
+            "credential_kind": "classic-pat",
+            "credential_ref": "synthetic-classic-pat-reference",
+            "pat_actor_id": 408000321
           },
           "reset_authorization": {
             "id": "offline-approval-restore-classic-pat",
             "api_host": "https://api.github.com",
             "cohort": "classic-pat",
             "organization_id": 408000001,
-            "team_id": 408000101,
-            "user_id": 408000201,
+            "team_id": 408000103,
+            "user_id": 408000203,
             "operation": "restore",
             "effect": "restore only the pinned direct membership",
             "window_start": "2026-12-05T03:59:00Z",
             "window_end": "2026-12-05T05:00:00Z",
-            "reset_plan": "verify target and retained control, then restore the pinned target"
+            "reset_plan": "verify target and retained control, then restore the pinned target",
+            "credential_kind": "classic-pat",
+            "credential_ref": "synthetic-classic-pat-reference",
+            "pat_actor_id": 408000321
           }
         }
       ]
