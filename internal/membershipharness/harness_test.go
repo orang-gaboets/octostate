@@ -1324,6 +1324,80 @@ func TestMutationFailuresStopWithoutRetryFallbackOrAutomaticRestore(t *testing.T
 	}
 }
 
+func TestDeleteRevalidatesIdentityAndLaterTargetsBeforeMutation(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		fault fault
+	}{
+		{name: "login reassigned before DELETE", fault: faultDeleteLoginReassigned},
+		{name: "login resolves to a different numeric user", fault: faultDeleteIdentityWrongID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := validManifest()
+			manifest.Cases[0].fault = tc.fault
+			report, err := RunOffline(context.Background(), manifest)
+			if err != nil {
+				t.Fatalf("RunOffline returned error: %v", err)
+			}
+			result := caseResult(t, report, string(CohortAppAll))
+			if result.Status != StatusUnresolved || result.Reason != "delete_identity_unverified" || result.DeleteRequests != 0 || result.RestoreRequests != 0 {
+				t.Fatalf("result = %#v, want identity failure before any mutation", result)
+			}
+			if result.Targets[0].Status != TargetUnattempted || result.Targets[0].ResetStatus != TargetUnattempted {
+				t.Fatalf("target outcome = %#v, want removal and reset unattempted", result.Targets[0])
+			}
+		})
+	}
+
+	t.Run("each DELETE follows an identity read", func(t *testing.T) {
+		manifest := validManifest()
+		scenario := scenarioByCohort(t, &manifest, CohortAppAll)
+		addTwoExtraTargets(t, scenario)
+		transport := newOfflineTransport(*scenario)
+		client, err := newOfflineHTTPClient(transport)
+		if err != nil {
+			t.Fatal(err)
+		}
+		targets := append([]TargetCase(nil), scenario.Targets...)
+		sort.Slice(targets, func(i, j int) bool { return targets[i].Identity.ID < targets[j].Identity.ID })
+		result := CaseResult{Targets: make([]TargetResult, len(targets))}
+		decisions := []CaseStatus{statusEligible, statusEligible, statusEligible}
+		if _, ok := executeDeletes(context.Background(), client, manifest, *scenario, targets, decisions, transport, &result); !ok {
+			t.Fatalf("executeDeletes failed: %#v", result)
+		}
+		if len(transport.requests) != 6 {
+			t.Fatalf("request sequence = %#v, want three GET/DELETE pairs", transport.requests)
+		}
+		for i, target := range targets {
+			identity, deletion := transport.requests[2*i], transport.requests[2*i+1]
+			if identity.Method != http.MethodGet || identity.Path != "/users/"+target.Identity.Login ||
+				deletion.Method != http.MethodDelete || deletion.Path != membershipPath(scenario.Organization.ID, scenario.Team.ID, target.Identity.Login) {
+				t.Errorf("target %d requests = %#v, %#v; want immediate identity GET before pinned DELETE", i, identity, deletion)
+			}
+		}
+	})
+
+	t.Run("later target changes after first DELETE", func(t *testing.T) {
+		manifest := validManifest()
+		scenario := scenarioByCohort(t, &manifest, CohortAppAll)
+		addTwoExtraTargets(t, scenario)
+		scenario.fault = faultSecondTargetChanged
+		report, err := RunOffline(context.Background(), manifest)
+		if err != nil {
+			t.Fatalf("RunOffline returned error: %v", err)
+		}
+		result := caseResult(t, report, string(CohortAppAll))
+		if result.Status != StatusUnresolved || result.Reason != "revalidation_membership_changed" || result.DeleteRequests != 1 || result.RestoreRequests != 0 {
+			t.Fatalf("result = %#v, want second-target change after one DELETE and no reset", result)
+		}
+		for i, want := range []TargetStatus{TargetCompleted, TargetUnattempted, TargetUnattempted} {
+			if result.Targets[i].Status != want || result.Targets[i].ResetStatus != TargetUnattempted {
+				t.Errorf("target %d = %#v, want removal %q and unattempted reset", i, result.Targets[i], want)
+			}
+		}
+	})
+}
+
 func TestPreflightValidatesWholeBatchBeforeFirstMutationAndStopsAtFirstUncertainWrite(t *testing.T) {
 	m := validManifest()
 	s := &m.Cases[0]

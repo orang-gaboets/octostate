@@ -328,4 +328,7 @@ const (
 	faultLoginReassigned        fault = "login_reassigned_before_restore"
 	faultRestoreWrongMembership fault = "restore_wrong_membership"
 	faultIdentityWrongID        fault = "identity_wrong_id"
+	faultDeleteLoginReassigned  fault = "delete_login_reassigned"
+	faultDeleteIdentityWrongID  fault = "delete_identity_wrong_id"
+	faultSecondTargetChanged    fault = "second_target_changed_before_delete"
 )

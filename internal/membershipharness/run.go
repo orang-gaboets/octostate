@@ -129,6 +129,23 @@ func executeDeletes(ctx context.Context, client *http.Client, manifest Manifest,
 		if decisions[i] == StatusSatisfiedAbsent {
 			continue
 		}
+		// Batch preflight can go stale while earlier targets are being removed.
+		if reason := validateRevalidation(transport.scenario, target); reason != "" {
+			result.DeleteRequests = transport.deleteRequestCount()
+			result.Status = StatusUnresolved
+			result.Reason = reason
+			result.TargetRemoved = len(removed) > 0
+			result.ControlsUnchanged = transport.controlsUnchanged()
+			return removed, false
+		}
+		if !verifyTargetIdentity(ctx, client, target) {
+			result.DeleteRequests = transport.deleteRequestCount()
+			result.Status = StatusUnresolved
+			result.Reason = "delete_identity_unverified"
+			result.TargetRemoved = len(removed) > 0
+			result.ControlsUnchanged = transport.controlsUnchanged()
+			return removed, false
+		}
 		request, err := newDeleteRequest(scenario.Organization.ID, scenario.Team.ID, target.Identity.Login)
 		if err != nil {
 			result.Status = StatusIneligible
@@ -171,6 +188,24 @@ func targetStatusFor(status CaseStatus) TargetStatus {
 	return TargetUncertain
 }
 
+func verifyTargetIdentity(ctx context.Context, client *http.Client, target TargetCase) bool {
+	request, err := newIdentityRequest(target.Identity.Login)
+	if err != nil {
+		return false
+	}
+	response, err := client.Do(request.WithContext(ctx))
+	if err != nil {
+		return false
+	}
+	defer func() { _ = response.Body.Close() }()
+	var identity struct {
+		ID    int64  `json:"id"`
+		Login string `json:"login"`
+	}
+	return response.StatusCode == http.StatusOK && decodeSingleJSON(response.Body, &identity) &&
+		identity.ID == target.Identity.ID && strings.EqualFold(identity.Login, target.Identity.Login)
+}
+
 func verifyRemoval(manifest Manifest, scenario Scenario, targets []TargetCase, removed []int, transport *offlineTransport, result *CaseResult) bool {
 	result.DeleteRequests = transport.deleteRequestCount()
 	result.TargetRemoved = len(removed) > 0
@@ -201,21 +236,7 @@ func verifyRemoval(manifest Manifest, scenario Scenario, targets []TargetCase, r
 func executeRestores(ctx context.Context, client *http.Client, scenario Scenario, targets []TargetCase, removed []int, transport *offlineTransport, result *CaseResult) bool {
 	for position, i := range removed {
 		target := targets[i]
-		identityRequest, err := newIdentityRequest(target.Identity.Login)
-		if err != nil {
-			return failReset(result, targets, removed, position, i, transport, "restore_identity_unverified", TargetUncertain)
-		}
-		identityResponse, err := client.Do(identityRequest.WithContext(ctx))
-		if err != nil {
-			return failReset(result, targets, removed, position, i, transport, "restore_identity_unverified", TargetUncertain)
-		}
-		var identity struct {
-			ID    int64  `json:"id"`
-			Login string `json:"login"`
-		}
-		identityDecoded := decodeSingleJSON(identityResponse.Body, &identity)
-		_ = identityResponse.Body.Close()
-		if identityResponse.StatusCode != http.StatusOK || !identityDecoded || identity.ID != target.Identity.ID || !strings.EqualFold(identity.Login, target.Identity.Login) {
+		if !verifyTargetIdentity(ctx, client, target) {
 			return failReset(result, targets, removed, position, i, transport, "restore_identity_unverified", TargetUncertain)
 		}
 		request, err := newRestoreRequest(scenario.Organization.ID, scenario.Team.ID, target.Identity.Login)

@@ -77,19 +77,20 @@ Every case must have enough credential and authorization runway to cover its
 synthetic operation window.
 
 The runner preflights the entire target batch before the first simulated
-mutation. It builds the numeric-ID route, refuses redirects, and stops on
-failed or uncertain outcomes without retries, alternate routes, or automatic
-cleanup. It verifies that the target was removed while the control membership
-was preserved, checks the repeated preflight as a no-op, and restores only
-under the separate synthetic reset authorization. Before each restore, it
-freshly resolves the login to a numeric user ID and requires that ID to match
-the pinned target. After each successful restore response, it verifies the
-target and retained controls before attempting another reset. A mismatch or
-uncertain postcondition stops the remaining resets. A complete, consistent
-absence is reported as satisfied without a DELETE; a generic 404 or incomplete
-view remains unresolved. Removal and reset outcomes are recorded per target so
-a partial reset identifies completed, failed or uncertain, and unattempted
-targets.
+mutation. Before each DELETE, it rechecks the target's membership and hierarchy
+against the revalidation snapshot and resolves the login to the pinned numeric
+user ID. It builds the numeric-ID route, refuses redirects, and stops on failed
+or uncertain outcomes without retries, alternate routes, or automatic cleanup.
+It verifies that the target was removed while the control membership was
+preserved, checks the repeated preflight as a no-op, and restores only under the
+separate synthetic reset authorization. Before each restore, it freshly resolves
+the login to a numeric user ID and requires that ID to match the pinned target.
+After each successful restore response, it verifies the target and retained
+controls before attempting another reset. A mismatch or uncertain postcondition
+stops the remaining resets. A complete, consistent absence is reported as
+satisfied without a DELETE; a generic 404 or incomplete view remains unresolved.
+Removal and reset outcomes are recorded per target so a partial reset identifies
+completed, failed or uncertain, and unattempted targets.
 
 The manifest supplies already-decoded evidence for member lists, targeted
 membership reads, hierarchy, pagination, revalidation, and credentials. The

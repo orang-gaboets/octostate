@@ -96,11 +96,12 @@ func (t *offlineTransport) identity(req *http.Request) (*http.Response, error) {
 		return nil, errors.New("offline transport rejected an unpinned identity path")
 	}
 	id := target.Identity.ID
-	if t.fault == faultIdentityWrongID {
+	present := t.targetPresent[target.Identity.ID]
+	if (t.fault == faultIdentityWrongID && !present) || (t.fault == faultDeleteIdentityWrongID && present) {
 		id++
 	}
 	currentLogin := login
-	if t.fault == faultLoginReassigned {
+	if (t.fault == faultLoginReassigned && !present) || (t.fault == faultDeleteLoginReassigned && present) {
 		currentLogin = "offline-renamed-user"
 	}
 	data, _ := json.Marshal(struct {
@@ -145,6 +146,9 @@ func (t *offlineTransport) delete(req *http.Request, index int, target TargetCas
 	if status == http.StatusNoContent {
 		t.targetPresent[target.Identity.ID] = false
 		delete(t.restoredMembership, target.Identity.ID)
+		if t.fault == faultSecondTargetChanged && index == 0 {
+			t.changeSecondTargetRole()
+		}
 		if t.fault == faultControlChanged {
 			t.changeControlRole()
 		}
@@ -257,6 +261,19 @@ func (t *offlineTransport) changeControlRole() {
 			member.TeamRole = "member"
 		}
 		return
+	}
+}
+
+func (t *offlineTransport) changeSecondTargetRole() {
+	if len(t.scenario.Targets) < 2 {
+		return
+	}
+	secondTargetID := t.scenario.Targets[1].Identity.ID
+	for i := range t.scenario.Members {
+		if t.scenario.Members[i].UserID == secondTargetID {
+			t.scenario.Members[i].TeamRole = "maintainer"
+			return
+		}
 	}
 }
 
