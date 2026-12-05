@@ -332,7 +332,7 @@ func validateOrganizationAndTeam(manifest Manifest, scenario Scenario) (CaseStat
 	if scenario.Team.Privacy == "secret" {
 		return StatusIneligible, "secret_team"
 	}
-	if scenario.Team.Privacy != "closed" && scenario.Team.Privacy != "open" {
+	if scenario.Team.Privacy != "closed" {
 		return StatusUnresolved, "team_privacy_unknown"
 	}
 	switch scenario.Team.ExternalManagement {

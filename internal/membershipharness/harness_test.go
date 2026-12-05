@@ -446,6 +446,35 @@ func TestOfflineEligibilityRequiresCompleteDirectOrdinaryMembershipAndStandalone
 	}
 }
 
+func TestTeamPrivacyEligibilityFailsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		privacy    string
+		wantStatus CaseStatus
+		wantReason string
+	}{
+		{privacy: "closed", wantStatus: StatusSimulatedPass},
+		{privacy: "secret", wantStatus: StatusIneligible, wantReason: "secret_team"},
+		{privacy: "open", wantStatus: StatusUnresolved, wantReason: "team_privacy_unknown"},
+		{privacy: "mystery", wantStatus: StatusUnresolved, wantReason: "team_privacy_unknown"},
+	} {
+		t.Run(tc.privacy, func(t *testing.T) {
+			manifest := validManifest()
+			manifest.Cases[0].Team.Privacy = tc.privacy
+			report, err := RunOffline(context.Background(), manifest)
+			if err != nil {
+				t.Fatalf("RunOffline returned error: %v", err)
+			}
+			result := caseResult(t, report, string(CohortAppAll))
+			if result.Status != tc.wantStatus || result.Reason != tc.wantReason {
+				t.Fatalf("result = %#v, want status %q and reason %q", result, tc.wantStatus, tc.wantReason)
+			}
+			if tc.privacy != "closed" && (result.DeleteRequests != 0 || result.RestoreRequests != 0 || result.Status == StatusSimulatedPass) {
+				t.Fatalf("unsupported/ineligible privacy produced simulated pass or mutation: %#v", result)
+			}
+		})
+	}
+}
+
 func TestUnknownMembershipStateAndOrganizationRoleAreUnresolved(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
