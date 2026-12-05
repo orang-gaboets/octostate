@@ -58,7 +58,11 @@ The App cohorts bind the actual App and installation identities to pinned IDs,
 check the organization account, reject suspended installations, require
 effective `members: write`, enforce the repository selection, and bind both
 operation receipts to the same synthetic token reference and App principal. The
-classic PAT case binds both receipts to a synthetic token reference and actor,
+App-selected case requires matching nonempty selected and pinned repository
+lists and a nonempty excluded list disjoint from the selected list. Each list
+contains only positive, unique repository IDs.
+
+The classic PAT case binds both receipts to a synthetic token reference and actor,
 checks the verified organization role and role on the exact team, SSO evidence,
 expiry, and the exact `write:org` scope ceiling. Only a verified team
 maintainer or organization owner is eligible for the PAT case, matching

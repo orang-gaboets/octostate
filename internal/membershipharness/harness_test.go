@@ -296,7 +296,8 @@ func TestOfflineEligibilityRejectsCredentialEvidenceOutsideApprovedCeilings(t *t
 		{name: "missing Members write", cohort: CohortAppAll, mutate: func(s *Scenario) { s.Credential.App.Permissions["members"] = "read" }},
 		{name: "excess App permission", cohort: CohortAppAll, mutate: func(s *Scenario) { s.Credential.App.Permissions["contents"] = "write" }},
 		{name: "wrong selected installation", cohort: CohortAppSelected, mutate: func(s *Scenario) { s.Credential.App.RepositoryIDs = []int64{408000402} }},
-		{name: "selected installation includes excluded repo", cohort: CohortAppSelected, mutate: func(s *Scenario) { s.Credential.App.RepositoryIDs = []int64{408000401, 408000402} }},
+		{name: "selected installation has no excluded repo", cohort: CohortAppSelected, mutate: func(s *Scenario) { s.Credential.App.ExcludedRepositoryIDs = nil }},
+		{name: "selected installation includes excluded repo", cohort: CohortAppSelected, mutate: func(s *Scenario) { s.Credential.App.ExcludedRepositoryIDs = []int64{408000401} }},
 		{name: "expired IAT", cohort: CohortAppAll, mutate: func(s *Scenario) { s.Credential.App.ExpiresAt = testTime().Add(-time.Second) }},
 		{name: "IAT does not cover authorization window", cohort: CohortAppAll, mutate: func(s *Scenario) { s.Credential.App.ExpiresAt = testTime().Add(30 * time.Minute) }},
 		{name: "IAT lacks safety runway", cohort: CohortAppAll, mutate: func(s *Scenario) {
@@ -336,6 +337,38 @@ func TestOfflineEligibilityRejectsCredentialEvidenceOutsideApprovedCeilings(t *t
 			result := caseResult(t, got, string(tc.cohort))
 			if result.Status != StatusIneligible || result.DeleteRequests != 0 {
 				t.Fatalf("result = %#v, want ineligible with zero DELETEs", result)
+			}
+		})
+	}
+}
+
+func TestOfflineEligibilityRejectsInvalidSelectedRepositoryIDs(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		selected []int64
+		excluded []int64
+	}{
+		{name: "zero selected and pinned ID", selected: []int64{0}, excluded: []int64{408000402}},
+		{name: "negative selected and pinned ID", selected: []int64{-1}, excluded: []int64{408000402}},
+		{name: "duplicate selected and pinned ID", selected: []int64{408000401, 408000403, 408000401}, excluded: []int64{408000402}},
+		{name: "zero excluded ID", selected: []int64{408000401}, excluded: []int64{0}},
+		{name: "negative excluded ID", selected: []int64{408000401}, excluded: []int64{-1}},
+		{name: "duplicate excluded ID", selected: []int64{408000401}, excluded: []int64{408000402, 408000403, 408000402}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := validManifest()
+			app := scenarioByCohort(t, &manifest, CohortAppSelected).Credential.App
+			app.RepositoryIDs = tc.selected
+			app.PinnedRepositoryIDs = tc.selected
+			app.ExcludedRepositoryIDs = tc.excluded
+
+			report, err := RunOffline(context.Background(), manifest)
+			if err != nil {
+				t.Fatalf("RunOffline returned error: %v", err)
+			}
+			result := caseResult(t, report, string(CohortAppSelected))
+			if result.Status != StatusIneligible || result.DeleteRequests != 0 || result.RestoreRequests != 0 {
+				t.Fatalf("result = %#v, want ineligible with zero simulated mutations", result)
 			}
 		})
 	}

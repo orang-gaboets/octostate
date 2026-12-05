@@ -416,7 +416,10 @@ func validateAppCredential(scenario Scenario, deadline time.Time) string {
 	if scenario.Cohort == CohortAppAll && (app.RepositorySelection != "all" || len(app.RepositoryIDs) != 0 || len(app.PinnedRepositoryIDs) != 0 || len(app.ExcludedRepositoryIDs) != 0) {
 		return "app_all_repository_selection_mismatch"
 	}
-	if scenario.Cohort == CohortAppSelected && (app.RepositorySelection != "selected" || len(app.RepositoryIDs) == 0 || !sameIDs(app.RepositoryIDs, app.PinnedRepositoryIDs) || len(app.ExcludedRepositoryIDs) == 0 || intersects(app.RepositoryIDs, app.ExcludedRepositoryIDs)) {
+	// Matching the selected and pinned lists also enforces ID validity for the pinned list.
+	if scenario.Cohort == CohortAppSelected && (app.RepositorySelection != "selected" ||
+		len(app.RepositoryIDs) == 0 || !positiveUniqueIDs(app.RepositoryIDs) || !sameIDs(app.RepositoryIDs, app.PinnedRepositoryIDs) ||
+		len(app.ExcludedRepositoryIDs) == 0 || !positiveUniqueIDs(app.ExcludedRepositoryIDs) || intersects(app.RepositoryIDs, app.ExcludedRepositoryIDs)) {
 		return "app_selected_repository_selection_mismatch"
 	}
 	if !app.ExpiresAt.After(deadline.Add(expiryWindow)) {
@@ -621,6 +624,17 @@ func sameIDs(left, right []int64) bool {
 	sort.Slice(a, func(i, j int) bool { return a[i] < a[j] })
 	sort.Slice(b, func(i, j int) bool { return b[i] < b[j] })
 	return reflect.DeepEqual(a, b)
+}
+
+func positiveUniqueIDs(ids []int64) bool {
+	seen := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		if _, duplicate := seen[id]; id <= 0 || duplicate {
+			return false
+		}
+		seen[id] = struct{}{}
+	}
+	return true
 }
 
 func intersects(left, right []int64) bool {
