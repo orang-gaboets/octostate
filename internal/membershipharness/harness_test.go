@@ -1405,13 +1405,15 @@ func TestApprovalBindingRejectsStaleMismatchAndReplay(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		mutate func(*Scenario)
+		status CaseStatus
+		reason string
 	}{
 		{name: "wrong API host", mutate: func(s *Scenario) { s.Targets[0].Authorization.APIHost = "https://example.invalid" }},
 		{name: "wrong cohort", mutate: func(s *Scenario) { s.Targets[0].Authorization.Cohort = CohortAppSelected }},
 		{name: "wrong target ID", mutate: func(s *Scenario) { s.Targets[0].Authorization.UserID++ }},
 		{name: "wrong operation", mutate: func(s *Scenario) { s.Targets[0].Authorization.Operation = "restore" }},
 		{name: "stale window", mutate: func(s *Scenario) { s.Targets[0].Authorization.WindowEnd = testTime().Add(-time.Second) }},
-		{name: "missing reset authorization", mutate: func(s *Scenario) { s.Targets[0].ResetAuthorization.ID = "" }},
+		{name: "missing reset authorization", mutate: func(s *Scenario) { s.Targets[0].ResetAuthorization.ID = "" }, status: StatusUnresolved, reason: "reset_authorization_evidence_missing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := validManifest()
@@ -1421,8 +1423,12 @@ func TestApprovalBindingRejectsStaleMismatchAndReplay(t *testing.T) {
 				t.Fatalf("RunOffline returned error: %v", err)
 			}
 			result := caseResult(t, got, string(CohortAppAll))
-			if result.Status != StatusIneligible || result.DeleteRequests != 0 {
-				t.Fatalf("result = %#v, want rejected authorization with zero DELETEs", result)
+			wantStatus := tc.status
+			if wantStatus == "" {
+				wantStatus = StatusIneligible
+			}
+			if result.Status != wantStatus || (tc.reason != "" && result.Reason != tc.reason) || result.DeleteRequests != 0 {
+				t.Fatalf("result = %#v, want %s authorization outcome with zero DELETEs", result, wantStatus)
 			}
 		})
 	}

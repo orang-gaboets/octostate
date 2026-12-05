@@ -358,7 +358,7 @@ func validateTarget(caseID string, target TargetCase, targetIDs map[int64]struct
 	targetIDs[target.Identity.ID] = struct{}{}
 	targetLogins[login] = struct{}{}
 	for _, authorization := range []Authorization{target.Authorization, target.ResetAuthorization} {
-		if !validSyntheticTokenRef(authorization.CredentialRef) {
+		if authorization.CredentialRef != "" && !validSyntheticTokenRef(authorization.CredentialRef) {
 			return fmt.Errorf("offline manifest case %q: authorization credential reference must be a non-secret synthetic identifier", caseID)
 		}
 		if strings.TrimSpace(authorization.ID) == "" {
@@ -386,10 +386,10 @@ func validateSyntheticCredential(s Scenario) error {
 		if credential.App == nil {
 			return nil
 		}
-		if !validSyntheticTokenRef(credential.App.TokenRef) {
+		if credential.App.TokenRef != "" && !validSyntheticTokenRef(credential.App.TokenRef) {
 			return errors.New("app token reference must be a non-secret synthetic identifier")
 		}
-		if !validSyntheticTokenRef(credential.App.ExecutionTokenRef) {
+		if credential.App.ExecutionTokenRef != "" && !validSyntheticTokenRef(credential.App.ExecutionTokenRef) {
 			return errors.New("app execution token reference must be a non-secret synthetic identifier")
 		}
 	case CohortClassicPAT:
@@ -399,10 +399,10 @@ func validateSyntheticCredential(s Scenario) error {
 		if credential.PAT == nil {
 			return nil
 		}
-		if !validSyntheticTokenRef(credential.PAT.TokenRef) {
+		if credential.PAT.TokenRef != "" && !validSyntheticTokenRef(credential.PAT.TokenRef) {
 			return errors.New("PAT token reference must be a non-secret synthetic identifier")
 		}
-		if !validSyntheticTokenRef(credential.PAT.ExecutionTokenRef) {
+		if credential.PAT.ExecutionTokenRef != "" && !validSyntheticTokenRef(credential.PAT.ExecutionTokenRef) {
 			return errors.New("PAT execution token reference must be a non-secret synthetic identifier")
 		}
 	default:

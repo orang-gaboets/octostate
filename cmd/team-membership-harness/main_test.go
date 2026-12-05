@@ -73,6 +73,69 @@ func runModifiedFixture(t *testing.T, modify func(string) string) (int, string, 
 	return code, stdout.String(), stderr.String()
 }
 
+func marshalJSONForTest(t *testing.T, value any) json.RawMessage {
+	t.Helper()
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func removeCredentialField(t *testing.T, fixture string, caseIndex int, evidenceField, field string) string {
+	t.Helper()
+	var manifest map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(fixture), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	var cases []map[string]json.RawMessage
+	if err := json.Unmarshal(manifest["cases"], &cases); err != nil {
+		t.Fatal(err)
+	}
+	var credential map[string]json.RawMessage
+	if err := json.Unmarshal(cases[caseIndex]["credential"], &credential); err != nil {
+		t.Fatal(err)
+	}
+	var evidence map[string]json.RawMessage
+	if err := json.Unmarshal(credential[evidenceField], &evidence); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := evidence[field]; !exists {
+		t.Fatalf("fixture has no %s.%s", evidenceField, field)
+	}
+	delete(evidence, field)
+	credential[evidenceField] = marshalJSONForTest(t, evidence)
+	cases[caseIndex]["credential"] = marshalJSONForTest(t, credential)
+	manifest["cases"] = marshalJSONForTest(t, cases)
+	return string(marshalJSONForTest(t, manifest))
+}
+
+func removeTargetField(t *testing.T, fixture string, caseIndex int, field string) string {
+	t.Helper()
+	var manifest map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(fixture), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	var cases []map[string]json.RawMessage
+	if err := json.Unmarshal(manifest["cases"], &cases); err != nil {
+		t.Fatal(err)
+	}
+	var targets []map[string]json.RawMessage
+	if err := json.Unmarshal(cases[caseIndex]["targets"], &targets); err != nil {
+		t.Fatal(err)
+	}
+	if len(targets) == 0 {
+		t.Fatal("fixture has no target")
+	}
+	if _, exists := targets[0][field]; !exists {
+		t.Fatalf("fixture has no target field %s", field)
+	}
+	delete(targets[0], field)
+	cases[caseIndex]["targets"] = marshalJSONForTest(t, targets)
+	manifest["cases"] = marshalJSONForTest(t, cases)
+	return string(marshalJSONForTest(t, manifest))
+}
+
 func TestRunReportsMissingCredentialEvidencePerCohort(t *testing.T) {
 	cohorts := []membershipharness.CredentialCohort{
 		membershipharness.CohortAppAll, membershipharness.CohortAppSelected, membershipharness.CohortClassicPAT,
@@ -188,6 +251,75 @@ func TestRunReportsMissingAppPrincipalIDsPerCohort(t *testing.T) {
 					}
 				} else if result.Status != membershipharness.StatusUnresolved || result.Reason != "app_installation_identity_invalid" || result.DeleteRequests != 0 || result.RestoreRequests != 0 {
 					t.Errorf("App result = %#v, want unresolved identity with zero writes", result)
+				}
+			}
+		})
+	}
+}
+
+func TestRunReportsMissingCredentialReferencesPerCohort(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		caseIndex     int
+		evidenceField string
+		field         string
+		reason        string
+	}{
+		{"missing App token reference", 0, "app", "token_ref", "app_credential_reference_missing"},
+		{"missing App execution token reference", 0, "app", "execution_token_ref", "app_credential_reference_missing"},
+		{"missing PAT execution token reference", 2, "pat", "execution_token_ref", "pat_credential_reference_missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, stdout, stderr := runModifiedFixture(t, func(fixture string) string {
+				return removeCredentialField(t, fixture, tc.caseIndex, tc.evidenceField, tc.field)
+			})
+			if code != 1 || stderr != "" {
+				t.Fatalf("exit = %d, stderr = %q, want exit 1 with empty stderr", code, stderr)
+			}
+			var report membershipharness.Report
+			if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+				t.Fatal(err)
+			}
+			for i, result := range report.Cases {
+				if i == tc.caseIndex {
+					if result.Status != membershipharness.StatusUnresolved || result.Reason != tc.reason || result.DeleteRequests != 0 || result.RestoreRequests != 0 {
+						t.Errorf("missing reference result = %#v, want unresolved with zero writes", result)
+					}
+				} else if result.Status != membershipharness.StatusSimulatedPass || result.DeleteRequests != 1 || result.RestoreRequests != 1 {
+					t.Errorf("independent result = %#v, want simulated pass", result)
+				}
+			}
+		})
+	}
+}
+
+func TestRunReportsMissingAuthorizationPerCohort(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		field  string
+		reason string
+	}{
+		{"missing remove authorization", "authorization", "authorization_evidence_missing"},
+		{"missing reset authorization", "reset_authorization", "reset_authorization_evidence_missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, stdout, stderr := runModifiedFixture(t, func(fixture string) string {
+				return removeTargetField(t, fixture, 0, tc.field)
+			})
+			if code != 1 || stderr != "" {
+				t.Fatalf("exit = %d, stderr = %q, want exit 1 with empty stderr", code, stderr)
+			}
+			var report membershipharness.Report
+			if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+				t.Fatal(err)
+			}
+			for i, result := range report.Cases {
+				if i == 0 {
+					if result.Status != membershipharness.StatusUnresolved || result.Reason != tc.reason || result.DeleteRequests != 0 || result.RestoreRequests != 0 {
+						t.Errorf("missing authorization result = %#v, want unresolved with zero writes", result)
+					}
+				} else if result.Status != membershipharness.StatusSimulatedPass || result.DeleteRequests != 1 || result.RestoreRequests != 1 {
+					t.Errorf("independent result = %#v, want simulated pass", result)
 				}
 			}
 		})

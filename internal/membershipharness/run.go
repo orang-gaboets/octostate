@@ -111,10 +111,10 @@ func validateBatch(manifest Manifest, scenario Scenario, targets []TargetCase, d
 			continue
 		}
 		if reason := validateAuthorization(manifest, scenario, target, target.Authorization, "remove"); reason != "" {
-			return StatusIneligible, reason
+			return authorizationFailureStatus(reason), reason
 		}
 		if reason := validateAuthorization(manifest, scenario, target, target.ResetAuthorization, "restore"); reason != "" {
-			return StatusIneligible, "reset_" + reason
+			return authorizationFailureStatus(reason), "reset_" + reason
 		}
 		if reason := validateRevalidation(scenario, target); reason != "" {
 			return StatusUnresolved, reason
@@ -304,6 +304,9 @@ func preflightTarget(manifest Manifest, scenario Scenario, target TargetCase) (C
 	if status, reason := validateOrganizationAndTeam(manifest, scenario); reason != "" {
 		return status, reason
 	}
+	if authorizationEvidenceMissing(target.Authorization) {
+		return StatusUnresolved, "authorization_evidence_missing"
+	}
 	if status, reason := validateCredential(scenario, target, manifest.EvaluationTime); reason != "" {
 		return status, reason
 	}
@@ -311,7 +314,7 @@ func preflightTarget(manifest Manifest, scenario Scenario, target TargetCase) (C
 		return status, reason
 	}
 	if reason := validateAuthorization(manifest, scenario, target, target.Authorization, "remove"); reason != "" {
-		return StatusIneligible, reason
+		return authorizationFailureStatus(reason), reason
 	}
 	listed, matches := listedMembership(scenario, target.Identity)
 	if matches == 0 {
@@ -509,10 +512,16 @@ func validateCredential(scenario Scenario, target TargetCase, now time.Time) (Ca
 		if app.AppID == 0 || app.InstallationID == 0 {
 			return StatusUnresolved, "app_installation_identity_invalid"
 		}
+		if app.TokenRef == "" || app.ExecutionTokenRef == "" {
+			return StatusUnresolved, "app_credential_reference_missing"
+		}
 		reason = validateAppCredential(scenario, deadline, now)
 	case CohortClassicPAT:
 		if scenario.Credential.PAT == nil {
 			return StatusUnresolved, "pat_credential_evidence_missing"
+		}
+		if scenario.Credential.PAT.TokenRef == "" || scenario.Credential.PAT.ExecutionTokenRef == "" {
+			return StatusUnresolved, "pat_credential_reference_missing"
 		}
 		reason = validatePATCredential(scenario, deadline)
 	default:
@@ -599,8 +608,11 @@ func validatePATCredential(scenario Scenario, deadline time.Time) string {
 }
 
 func validateAuthorization(manifest Manifest, scenario Scenario, target TargetCase, authorization Authorization, operation string) string {
+	if authorizationEvidenceMissing(authorization) {
+		return "authorization_evidence_missing"
+	}
 	if !strings.HasPrefix(authorization.ID, "offline-approval-") {
-		return "authorization_missing_or_not_synthetic"
+		return "authorization_not_synthetic"
 	}
 	if authorization.APIHost != manifest.APIHost || authorization.Cohort != scenario.Cohort ||
 		authorization.OrganizationID != scenario.Organization.ID || authorization.TeamID != scenario.Team.ID ||
@@ -621,6 +633,20 @@ func validateAuthorization(manifest Manifest, scenario Scenario, target TargetCa
 		return "authorization_window_inactive"
 	}
 	return ""
+}
+
+func authorizationEvidenceMissing(authorization Authorization) bool {
+	return strings.TrimSpace(authorization.ID) == "" || authorization.APIHost == "" || authorization.Cohort == "" ||
+		authorization.CredentialKind == "" || authorization.CredentialRef == "" || authorization.OrganizationID == 0 ||
+		authorization.TeamID == 0 || authorization.UserID == 0 || authorization.Operation == "" || authorization.Effect == "" ||
+		authorization.WindowStart.IsZero() || authorization.WindowEnd.IsZero() || strings.TrimSpace(authorization.ResetPlan) == ""
+}
+
+func authorizationFailureStatus(reason string) CaseStatus {
+	if reason == "authorization_evidence_missing" {
+		return StatusUnresolved
+	}
+	return StatusIneligible
 }
 
 func authorizationMatchesCredential(credential CredentialEvidence, authorization Authorization) bool {
