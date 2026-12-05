@@ -280,7 +280,18 @@ func TestRunReportsMissingCredentialReferencesPerCohort(t *testing.T) {
 			if err := json.Unmarshal([]byte(stdout), &report); err != nil {
 				t.Fatal(err)
 			}
+			cohorts := []membershipharness.CredentialCohort{
+				membershipharness.CohortAppAll,
+				membershipharness.CohortAppSelected,
+				membershipharness.CohortClassicPAT,
+			}
+			if len(report.Cases) != len(cohorts) {
+				t.Fatalf("report case count = %d, want %d", len(report.Cases), len(cohorts))
+			}
 			for i, result := range report.Cases {
+				if result.Cohort != cohorts[i] || result.ID != string(cohorts[i]) {
+					t.Errorf("report case %d identity = %q/%q, want %q", i, result.Cohort, result.ID, cohorts[i])
+				}
 				if i == tc.caseIndex {
 					if result.Status != membershipharness.StatusUnresolved || result.Reason != tc.reason || result.DeleteRequests != 0 || result.RestoreRequests != 0 {
 						t.Errorf("missing reference result = %#v, want unresolved with zero writes", result)
@@ -313,7 +324,18 @@ func TestRunReportsMissingAuthorizationPerCohort(t *testing.T) {
 			if err := json.Unmarshal([]byte(stdout), &report); err != nil {
 				t.Fatal(err)
 			}
+			cohorts := []membershipharness.CredentialCohort{
+				membershipharness.CohortAppAll,
+				membershipharness.CohortAppSelected,
+				membershipharness.CohortClassicPAT,
+			}
+			if len(report.Cases) != len(cohorts) {
+				t.Fatalf("report case count = %d, want %d", len(report.Cases), len(cohorts))
+			}
 			for i, result := range report.Cases {
+				if result.Cohort != cohorts[i] || result.ID != string(cohorts[i]) {
+					t.Errorf("report case %d identity = %q/%q, want %q", i, result.Cohort, result.ID, cohorts[i])
+				}
 				if i == 0 {
 					if result.Status != membershipharness.StatusUnresolved || result.Reason != tc.reason || result.DeleteRequests != 0 || result.RestoreRequests != 0 {
 						t.Errorf("missing authorization result = %#v, want unresolved with zero writes", result)
