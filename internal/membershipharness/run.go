@@ -404,7 +404,7 @@ func validateAppCredential(scenario Scenario, deadline time.Time) string {
 	if scenario.Credential.Kind != CredentialKindApp || app == nil || scenario.Credential.PAT != nil {
 		return "app_credential_evidence_missing"
 	}
-	if app.AppID <= 0 || app.AppID != app.PinnedAppID || app.InstallationID <= 0 || app.InstallationID != app.PinnedInstallationID || app.AccountID != scenario.Organization.ID || app.AccountType != "Organization" || app.Suspended {
+	if app.AppID <= 0 || app.AppID != app.PinnedAppID || app.InstallationID <= 0 || app.InstallationID != app.PinnedInstallationID || app.AccountID != scenario.Organization.ID || app.AccountType != "Organization" || app.Suspended == nil || *app.Suspended {
 		return "app_installation_identity_invalid"
 	}
 	if !strings.HasPrefix(app.TokenRef, "synthetic-") || app.ExecutionTokenRef != app.TokenRef {
@@ -464,7 +464,10 @@ func validatePATCredential(scenario Scenario, deadline time.Time) string {
 	if !organizationRoleVerified || (!organizationOwner && !teamMaintainer) {
 		return "pat_actor_role_unverified"
 	}
-	if pat.SSORequired && !pat.SSOAuthorized {
+	if pat.SSORequired == nil || pat.SSOAuthorized == nil {
+		return "pat_sso_evidence_missing"
+	}
+	if *pat.SSORequired && !*pat.SSOAuthorized {
 		return "pat_sso_not_authorized"
 	}
 	if !pat.ExpiresAt.After(deadline.Add(expiryWindow)) {
@@ -532,8 +535,7 @@ func validateRevalidation(scenario Scenario, target TargetCase) string {
 		return "revalidation_identity_changed"
 	}
 	r := target.Revalidation
-	if !r.ChildrenComplete || r.OrganizationID != scenario.Organization.ID || r.TeamID != scenario.Team.ID || r.ParentID == nil && scenario.Team.ParentID != nil ||
-		r.ParentID != nil && (scenario.Team.ParentID == nil || *r.ParentID != *scenario.Team.ParentID) ||
+	if !r.ChildrenComplete || r.OrganizationID != scenario.Organization.ID || r.TeamID != scenario.Team.ID || !r.ParentID.present || !reflect.DeepEqual(r.ParentID.id, scenario.Team.ParentID) ||
 		r.ChildrenComplete != scenario.Team.ChildrenComplete || !sameIDs(r.Children, scenario.Team.Children) {
 		return "revalidation_hierarchy_changed"
 	}

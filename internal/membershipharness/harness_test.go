@@ -1,6 +1,7 @@
 package membershipharness
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -69,7 +70,7 @@ func validScenario(now time.Time, cohort CredentialCohort) Scenario {
 	revalidation := &RevalidationEvidence{
 		OrganizationID:   org.ID,
 		TeamID:           team.ID,
-		ParentID:         team.ParentID,
+		ParentID:         observedParentID{id: team.ParentID, present: true},
 		Children:         append([]int64(nil), team.Children...),
 		ChildrenComplete: team.ChildrenComplete,
 		Membership:       member,
@@ -85,7 +86,7 @@ func validScenario(now time.Time, cohort CredentialCohort) Scenario {
 		credential.App = &AppCredentialEvidence{
 			AppID: appID, PinnedAppID: appID,
 			InstallationID: installationID, PinnedInstallationID: installationID,
-			AccountID: org.ID, AccountType: "Organization",
+			AccountID: org.ID, AccountType: "Organization", Suspended: boolPointer(false),
 			RepositorySelection: "all", Permissions: map[string]string{"members": "write"},
 			ExpiresAt: now.Add(2 * time.Hour), TokenRef: tokenRef, ExecutionTokenRef: tokenRef,
 		}
@@ -95,7 +96,7 @@ func validScenario(now time.Time, cohort CredentialCohort) Scenario {
 		credential.App = &AppCredentialEvidence{
 			AppID: appID, PinnedAppID: appID,
 			InstallationID: installationID, PinnedInstallationID: installationID,
-			AccountID: org.ID, AccountType: "Organization",
+			AccountID: org.ID, AccountType: "Organization", Suspended: boolPointer(false),
 			RepositorySelection: "selected", RepositoryIDs: []int64{408000401},
 			PinnedRepositoryIDs:   []int64{408000401},
 			ExcludedRepositoryIDs: []int64{408000402},
@@ -112,7 +113,7 @@ func validScenario(now time.Time, cohort CredentialCohort) Scenario {
 			OrganizationRole: "member", OrganizationRoleVerified: true,
 			TeamID: team.ID, TeamRole: "maintainer", TeamRoleVerified: true,
 			TokenRef: tokenRef, ExecutionTokenRef: tokenRef,
-			SSORequired: false, SSOAuthorized: true,
+			SSORequired: boolPointer(false), SSOAuthorized: boolPointer(true),
 			ExpiresAt: now.Add(2 * time.Hour),
 		}
 	}
@@ -292,7 +293,7 @@ func TestOfflineEligibilityRejectsCredentialEvidenceOutsideApprovedCeilings(t *t
 		{name: "wrong App ID", cohort: CohortAppAll, mutate: func(s *Scenario) { s.Credential.App.AppID += 10 }},
 		{name: "wrong installation ID", cohort: CohortAppAll, mutate: func(s *Scenario) { s.Credential.App.InstallationID += 10 }},
 		{name: "wrong installation organization", cohort: CohortAppAll, mutate: func(s *Scenario) { s.Credential.App.AccountID++ }},
-		{name: "suspended installation", cohort: CohortAppAll, mutate: func(s *Scenario) { s.Credential.App.Suspended = true }},
+		{name: "suspended installation", cohort: CohortAppAll, mutate: func(s *Scenario) { s.Credential.App.Suspended = boolPointer(true) }},
 		{name: "missing Members write", cohort: CohortAppAll, mutate: func(s *Scenario) { s.Credential.App.Permissions["members"] = "read" }},
 		{name: "excess App permission", cohort: CohortAppAll, mutate: func(s *Scenario) { s.Credential.App.Permissions["contents"] = "write" }},
 		{name: "wrong selected installation", cohort: CohortAppSelected, mutate: func(s *Scenario) { s.Credential.App.RepositoryIDs = []int64{408000402} }},
@@ -324,7 +325,9 @@ func TestOfflineEligibilityRejectsCredentialEvidenceOutsideApprovedCeilings(t *t
 		{name: "PAT team role unverified", cohort: CohortClassicPAT, mutate: func(s *Scenario) { s.Credential.PAT.TeamRoleVerified = false }},
 		{name: "PAT organization role unverified", cohort: CohortClassicPAT, mutate: func(s *Scenario) { s.Credential.PAT.OrganizationRoleVerified = false }},
 		{name: "PAT token reference changed before execution", cohort: CohortClassicPAT, mutate: func(s *Scenario) { s.Credential.PAT.ExecutionTokenRef = "synthetic-replacement-token" }},
-		{name: "PAT SSO required but unauthorized", cohort: CohortClassicPAT, mutate: func(s *Scenario) { s.Credential.PAT.SSORequired, s.Credential.PAT.SSOAuthorized = true, false }},
+		{name: "PAT SSO required but unauthorized", cohort: CohortClassicPAT, mutate: func(s *Scenario) {
+			s.Credential.PAT.SSORequired, s.Credential.PAT.SSOAuthorized = boolPointer(true), boolPointer(false)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := validManifest()
@@ -612,7 +615,7 @@ func addTwoExtraTargets(t *testing.T, scenario *Scenario) {
 	}
 	second.Revalidation = &RevalidationEvidence{
 		OrganizationID: scenario.Organization.ID, TeamID: scenario.Team.ID,
-		ParentID: scenario.Team.ParentID, Children: append([]int64(nil), scenario.Team.Children...),
+		ParentID: observedParentID{id: scenario.Team.ParentID, present: true}, Children: append([]int64(nil), scenario.Team.Children...),
 		ChildrenComplete: scenario.Team.ChildrenComplete, Membership: *second.TargetedMembership,
 	}
 	scenario.Targets = append(scenario.Targets, second)
@@ -627,7 +630,7 @@ func addTwoExtraTargets(t *testing.T, scenario *Scenario) {
 	}
 	third.Revalidation = &RevalidationEvidence{
 		OrganizationID: scenario.Organization.ID, TeamID: scenario.Team.ID,
-		ParentID: scenario.Team.ParentID, Children: append([]int64(nil), scenario.Team.Children...),
+		ParentID: observedParentID{id: scenario.Team.ParentID, present: true}, Children: append([]int64(nil), scenario.Team.Children...),
 		ChildrenComplete: scenario.Team.ChildrenComplete, Membership: *third.TargetedMembership,
 	}
 	scenario.Targets = append(scenario.Targets, third)
@@ -738,7 +741,7 @@ func TestPreflightValidatesWholeBatchBeforeFirstMutationAndStopsAtFirstUncertain
 	}
 	second.Revalidation = &RevalidationEvidence{
 		OrganizationID: s.Organization.ID, TeamID: s.Team.ID,
-		ParentID: s.Team.ParentID, Children: append([]int64(nil), s.Team.Children...),
+		ParentID: observedParentID{id: s.Team.ParentID, present: true}, Children: append([]int64(nil), s.Team.Children...),
 		ChildrenComplete: s.Team.ChildrenComplete, Membership: *second.TargetedMembership,
 	}
 	s.Targets = append(s.Targets, second)
@@ -753,7 +756,7 @@ func TestPreflightValidatesWholeBatchBeforeFirstMutationAndStopsAtFirstUncertain
 	}
 	third.Revalidation = &RevalidationEvidence{
 		OrganizationID: s.Organization.ID, TeamID: s.Team.ID,
-		ParentID: s.Team.ParentID, Children: append([]int64(nil), s.Team.Children...),
+		ParentID: observedParentID{id: s.Team.ParentID, present: true}, Children: append([]int64(nil), s.Team.Children...),
 		ChildrenComplete: s.Team.ChildrenComplete, Membership: *third.TargetedMembership,
 	}
 	s.Targets = append(s.Targets, third)
@@ -863,7 +866,7 @@ func TestImmediateRevalidationRejectsChangedIdentityHierarchyRoleOrOrigin(t *tes
 		{name: "organization identity", mutate: func(r *RevalidationEvidence) { r.OrganizationID++ }},
 		{name: "team identity", mutate: func(r *RevalidationEvidence) { r.TeamID++ }},
 		{name: "new child team", mutate: func(r *RevalidationEvidence) { r.Children = []int64{408000102} }},
-		{name: "parent changed", mutate: func(r *RevalidationEvidence) { r.ParentID = int64Pointer(408000099) }},
+		{name: "parent changed", mutate: func(r *RevalidationEvidence) { r.ParentID.id = int64Pointer(408000099) }},
 		{name: "target login changed", mutate: func(r *RevalidationEvidence) { r.Membership.Login = "renamed-user" }},
 		{name: "target user ID changed", mutate: func(r *RevalidationEvidence) { r.Membership.UserID++ }},
 		{name: "role changed", mutate: func(r *RevalidationEvidence) { r.Membership.TeamRole = "maintainer" }},
@@ -876,7 +879,7 @@ func TestImmediateRevalidationRejectsChangedIdentityHierarchyRoleOrOrigin(t *tes
 			s.Targets[0].Revalidation = &RevalidationEvidence{
 				OrganizationID:   s.Organization.ID,
 				TeamID:           s.Team.ID,
-				ParentID:         s.Team.ParentID,
+				ParentID:         observedParentID{id: s.Team.ParentID, present: true},
 				Children:         append([]int64(nil), s.Team.Children...),
 				ChildrenComplete: s.Team.ChildrenComplete,
 				Membership:       member,
@@ -1031,4 +1034,61 @@ func rebindAuthorization(a Authorization, target TargetIdentity, operation, id s
 		a.Effect = "remove only the pinned direct membership"
 	}
 	return a
+}
+
+func TestIncompleteSafetyEvidencePreventsCohortWrites(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		cohort  CredentialCohort
+		section string
+		fields  []string
+		status  CaseStatus
+	}{
+		{"App suspension", CohortAppAll, "app", []string{"suspended"}, StatusIneligible},
+		{"PAT SSO required", CohortClassicPAT, "pat", []string{"sso_required"}, StatusIneligible},
+		{"PAT SSO authorized", CohortClassicPAT, "pat", []string{"sso_authorized"}, StatusIneligible},
+		{"both PAT SSO facts", CohortClassicPAT, "pat", []string{"sso_required", "sso_authorized"}, StatusIneligible},
+		{"revalidation parent", CohortAppAll, "revalidation", []string{"parent_id"}, StatusUnresolved},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := json.Marshal(validManifest())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var document map[string]any
+			if err := json.Unmarshal(data, &document); err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range document["cases"].([]any) {
+				scenario := entry.(map[string]any)
+				if scenario["cohort"] != string(tc.cohort) {
+					continue
+				}
+				container := scenario["credential"].(map[string]any)
+				if tc.section == "revalidation" {
+					container = scenario["targets"].([]any)[0].(map[string]any)
+				}
+				object := container[tc.section].(map[string]any)
+				for _, key := range tc.fields {
+					delete(object, key)
+				}
+			}
+			data, err = json.Marshal(document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m, err := DecodeManifest(bytes.NewReader(data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			report, err := RunOffline(context.Background(), m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := caseResult(t, report, string(tc.cohort))
+			if result.Status != tc.status || result.DeleteRequests != 0 || result.RestoreRequests != 0 {
+				t.Errorf("status %s, DELETEs %d, restores %d", result.Status, result.DeleteRequests, result.RestoreRequests)
+			}
+		})
+	}
 }

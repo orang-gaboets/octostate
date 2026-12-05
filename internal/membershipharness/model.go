@@ -2,7 +2,10 @@
 // membership-removal safety harness.
 package membershipharness
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // ManifestSchemaVersion is the version required by offline fixture manifests.
 const (
@@ -108,7 +111,7 @@ type AppCredentialEvidence struct {
 	PinnedInstallationID  int64             `json:"pinned_installation_id"`
 	AccountID             int64             `json:"account_id"`
 	AccountType           string            `json:"account_type"`
-	Suspended             bool              `json:"suspended"`
+	Suspended             *bool             `json:"suspended"`
 	RepositorySelection   string            `json:"repository_selection"`
 	RepositoryIDs         []int64           `json:"repository_ids,omitempty"`
 	PinnedRepositoryIDs   []int64           `json:"pinned_repository_ids,omitempty"`
@@ -133,8 +136,8 @@ type PATCredentialEvidence struct {
 	TeamRoleVerified         bool      `json:"team_role_verified"`
 	TokenRef                 string    `json:"token_ref"`
 	ExecutionTokenRef        string    `json:"execution_token_ref"`
-	SSORequired              bool      `json:"sso_required"`
-	SSOAuthorized            bool      `json:"sso_authorized"`
+	SSORequired              *bool     `json:"sso_required"`
+	SSOAuthorized            *bool     `json:"sso_authorized"`
 	ExpiresAt                time.Time `json:"expires_at"`
 }
 
@@ -189,10 +192,29 @@ type TargetCase struct {
 type RevalidationEvidence struct {
 	OrganizationID   int64              `json:"organization_id"`
 	TeamID           int64              `json:"team_id"`
-	ParentID         *int64             `json:"parent_id"`
+	ParentID         observedParentID   `json:"parent_id,omitzero"`
 	Children         []int64            `json:"children"`
 	ChildrenComplete bool               `json:"children_complete"`
 	Membership       MembershipEvidence `json:"membership"`
+}
+
+// observedParentID distinguishes an explicit null (a standalone team) from
+// an omitted parent field (unknown hierarchy).
+type observedParentID struct {
+	id      *int64
+	present bool
+}
+
+func (p *observedParentID) UnmarshalJSON(data []byte) error {
+	if err := json.Unmarshal(data, &p.id); err != nil {
+		return err
+	}
+	p.present = true
+	return nil
+}
+
+func (p observedParentID) MarshalJSON() ([]byte, error) {
+	return json.Marshal(p.id)
 }
 
 // Authorization is a synthetic receipt bound to one exact operation.
