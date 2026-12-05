@@ -3,6 +3,7 @@
 package membershipharness
 
 import (
+	"bytes"
 	"encoding/json"
 	"time"
 )
@@ -166,7 +167,9 @@ type TeamEvidence struct {
 func (t *TeamEvidence) UnmarshalJSON(data []byte) error {
 	type plain TeamEvidence
 	var decoded plain
-	if err := json.Unmarshal(data, &decoded); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&decoded); err != nil {
 		return err
 	}
 	var fields map[string]json.RawMessage
@@ -219,7 +222,9 @@ type RevalidationEvidence struct {
 func (r *RevalidationEvidence) UnmarshalJSON(data []byte) error {
 	type plain RevalidationEvidence
 	var decoded plain
-	if err := json.Unmarshal(data, &decoded); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&decoded); err != nil {
 		return err
 	}
 	*r = RevalidationEvidence(decoded)

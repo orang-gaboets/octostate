@@ -1219,6 +1219,41 @@ func TestMalformedManifestJSONIsRejected(t *testing.T) {
 	}
 }
 
+func TestDecodeManifestRejectsUnknownFieldsInCustomEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(map[string]any)
+	}{
+		{"team", func(c map[string]any) {
+			c["team"].(map[string]any)["unexpected"] = true
+		}},
+		{"revalidation", func(c map[string]any) {
+			target := c["targets"].([]any)[0].(map[string]any)
+			target["revalidation"].(map[string]any)["unexpected"] = true
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := json.Marshal(validManifest())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var document map[string]any
+			if err := json.Unmarshal(data, &document); err != nil {
+				t.Fatal(err)
+			}
+			caseDoc := document["cases"].([]any)[0].(map[string]any)
+			tc.mutate(caseDoc)
+			data, err = json.Marshal(document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := DecodeManifest(bytes.NewReader(data)); err == nil {
+				t.Fatal("DecodeManifest accepted unknown field in custom evidence")
+			}
+		})
+	}
+}
+
 func TestDecoderToRunnerRequiresExplicitVisibilityHierarchyAndMemberLists(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
