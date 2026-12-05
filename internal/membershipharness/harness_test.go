@@ -844,6 +844,23 @@ func TestTargetedMembershipReadErrorsDoNotEstablishEligibilityOrAbsence(t *testi
 	}
 }
 
+func TestPreflightRejectsAdditionalIncompleteControl(t *testing.T) {
+	manifest := validManifest()
+	scenario := &manifest.Cases[0]
+	scenario.Members = append(scenario.Members, MembershipEvidence{
+		UserID: 408000250,
+		Login:  "offline-incomplete-control",
+	})
+	report, err := RunOffline(context.Background(), manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := caseResult(t, report, string(CohortAppAll))
+	if result.Status != StatusUnresolved || result.ControlsUnchanged || result.DeleteRequests != 0 || result.RestoreRequests != 0 {
+		t.Fatalf("result = %#v, want unresolved control and zero writes", result)
+	}
+}
+
 func TestControlMembershipIsRequiredForMutationAndVerifiedAfterward(t *testing.T) {
 	t.Run("missing control", func(t *testing.T) {
 		manifest := validManifest()

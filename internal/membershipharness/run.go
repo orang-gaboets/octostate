@@ -67,7 +67,7 @@ func runScenario(ctx context.Context, manifest Manifest, scenario Scenario) Case
 }
 
 func preflightScenario(manifest Manifest, scenario Scenario) (CaseResult, []TargetCase, []CaseStatus, bool, bool) {
-	result := CaseResult{ID: scenario.ID, Cohort: scenario.Cohort, Status: StatusUnresolved, ControlsUnchanged: hasControlMembership(scenario)}
+	result := CaseResult{ID: scenario.ID, Cohort: scenario.Cohort, Status: StatusUnresolved, ControlsUnchanged: hasVerifiedControlMemberships(scenario)}
 	targets := append([]TargetCase(nil), scenario.Targets...)
 	sort.Slice(targets, func(i, j int) bool { return targets[i].Identity.ID < targets[j].Identity.ID })
 	result.Targets = make([]TargetResult, len(targets))
@@ -393,15 +393,22 @@ func validateOrganizationAndTeam(manifest Manifest, scenario Scenario) (CaseStat
 	return "", ""
 }
 
-func hasControlMembership(scenario Scenario) bool {
+func hasVerifiedControlMemberships(scenario Scenario) bool {
+	hasActiveControl := false
 	for _, member := range scenario.Members {
-		if member.OrganizationState == "active" && member.TeamState == "active" &&
-			knownOrganizationRole(member.OrganizationRole) && knownTeamRole(member.TeamRole) &&
-			member.Inherited != nil && !isTarget(scenario, member.UserID) {
-			return true
+		if isTarget(scenario, member.UserID) {
+			continue
+		}
+		if !knownMembershipState(member.OrganizationState, "pending", "suspended") ||
+			!knownMembershipState(member.TeamState, "pending", "suspended") ||
+			!knownOrganizationRole(member.OrganizationRole) || !knownTeamRole(member.TeamRole) || member.Inherited == nil {
+			return false
+		}
+		if member.OrganizationState == "active" && member.TeamState == "active" {
+			hasActiveControl = true
 		}
 	}
-	return false
+	return hasActiveControl
 }
 
 func memberByID(members []MembershipEvidence, id int64) (MembershipEvidence, bool) {
