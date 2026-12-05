@@ -27,16 +27,26 @@ func DecodeManifest(r io.Reader) (Manifest, error) {
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	var manifest Manifest
-	if err := dec.Decode(&manifest); err != nil {
-		return Manifest{}, fmt.Errorf("decode offline manifest: %w", err)
+	var wire struct {
+		Manifest
+		EvaluationTime json.RawMessage `json:"evaluation_time"`
+	}
+	if err := dec.Decode(&wire); err != nil {
+		// Decoder errors can quote arbitrary property names and timestamp values.
+		return Manifest{}, errors.New("offline manifest contains an invalid field or value")
+	}
+	manifest := wire.Manifest
+	if wire.EvaluationTime != nil {
+		if err := json.Unmarshal(wire.EvaluationTime, &manifest.EvaluationTime); err != nil {
+			return Manifest{}, errors.New("offline manifest evaluation_time is invalid")
+		}
 	}
 	var trailing any
 	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
 		if err == nil {
 			return Manifest{}, errors.New("offline manifest contains trailing JSON value")
 		}
-		return Manifest{}, fmt.Errorf("decode trailing manifest data: %w", err)
+		return Manifest{}, errors.New("invalid trailing manifest data")
 	}
 	if err := manifest.Validate(); err != nil {
 		return Manifest{}, err
@@ -229,7 +239,7 @@ func validateMemberIdentities(scenario Scenario) error {
 		}
 		login := strings.ToLower(member.Login)
 		if _, exists := memberLogins[login]; exists {
-			return fmt.Errorf("offline manifest case %q repeats listed member login %q", scenario.ID, login)
+			return fmt.Errorf("offline manifest case %q repeats listed member login", scenario.ID)
 		}
 		memberIDs[member.UserID] = struct{}{}
 		memberLogins[login] = struct{}{}
@@ -253,7 +263,7 @@ func validateTarget(caseID string, target TargetCase, targetIDs map[int64]struct
 			continue
 		}
 		if _, exists := authorizationIDs[authorization.ID]; exists {
-			return fmt.Errorf("offline manifest repeats authorization ID %q", authorization.ID)
+			return errors.New("offline manifest repeats authorization ID")
 		}
 		authorizationIDs[authorization.ID] = struct{}{}
 	}

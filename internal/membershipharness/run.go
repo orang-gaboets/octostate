@@ -80,7 +80,7 @@ func preflightScenario(manifest Manifest, scenario Scenario) (CaseResult, []Targ
 	allAbsent := true
 	for i, target := range targets {
 		result.Targets[i] = TargetResult{
-			UserID: target.Identity.ID, Login: target.Identity.Login,
+			UserID: target.Identity.ID,
 			Status: TargetUnattempted, ResetStatus: TargetUnattempted,
 		}
 		status, reason := preflightTarget(manifest, scenario, target)

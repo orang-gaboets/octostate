@@ -241,7 +241,6 @@ type CaseResult struct {
 // TargetResult reports the result for one numeric user identity.
 type TargetResult struct {
 	UserID      int64        `json:"user_id"`
-	Login       string       `json:"login"`
 	Status      TargetStatus `json:"status"`
 	ResetStatus TargetStatus `json:"reset_status"`
 }
