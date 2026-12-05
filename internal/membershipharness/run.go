@@ -376,6 +376,9 @@ func validateOrganizationAndTeam(manifest Manifest, scenario Scenario) (CaseStat
 	if !allowed || scenario.Organization.ID == known247OrgID || strings.EqualFold(scenario.Organization.Login, "orang-gaboets") || strings.EqualFold(scenario.Organization.Login, "octostate-test") {
 		return StatusIneligible, "organization_not_allowlisted"
 	}
+	if !validLogin(scenario.Organization.Login) {
+		return StatusUnresolved, "organization_identity_unverified"
+	}
 	if scenario.Team.OrganizationID != scenario.Organization.ID || scenario.Team.ID <= 0 || scenario.Team.CanonicalSlug != scenario.Team.Slug {
 		return StatusIneligible, "team_identity_mismatch"
 	}

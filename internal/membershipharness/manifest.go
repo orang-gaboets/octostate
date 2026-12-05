@@ -160,8 +160,13 @@ func validateCases(cases []Scenario) error {
 	teamIDs := make(map[int64]string, len(cases))
 	fixtureUserIDs := make(map[int64]string)
 	fixtureUserLogins := make(map[string]string)
+	organizationLoginsByID := make(map[int64]string)
+	organizationIDsByLogin := make(map[string]int64)
 	for _, scenario := range cases {
 		if err := validateScenario(scenario, caseIDs, cohorts, authorizationIDs, teamIDs, fixtureUserIDs, fixtureUserLogins); err != nil {
+			return err
+		}
+		if err := recordOrganizationIdentity(scenario, organizationLoginsByID, organizationIDsByLogin); err != nil {
 			return err
 		}
 	}
@@ -171,6 +176,22 @@ func validateCases(cases []Scenario) error {
 	if len(cohorts) != 3 {
 		return errors.New("offline manifest must include App-all, App-selected, and classic PAT cohorts independently")
 	}
+	return nil
+}
+
+func recordOrganizationIdentity(scenario Scenario, loginsByID map[int64]string, idsByLogin map[string]int64) error {
+	login := strings.ToLower(strings.TrimSpace(scenario.Organization.Login))
+	if !validLogin(login) {
+		return nil
+	}
+	if previous, exists := loginsByID[scenario.Organization.ID]; exists && previous != login {
+		return errors.New("offline manifest has conflicting organization identities")
+	}
+	if previous, exists := idsByLogin[login]; exists && previous != scenario.Organization.ID {
+		return errors.New("offline manifest has conflicting organization identities")
+	}
+	loginsByID[scenario.Organization.ID] = login
+	idsByLogin[login] = scenario.Organization.ID
 	return nil
 }
 

@@ -308,6 +308,56 @@ func TestRunOfflineRejectsInvalidManifestBeforeRunningCases(t *testing.T) {
 	}
 }
 
+func TestMissingOrganizationLoginIsUnresolvedPerCohort(t *testing.T) {
+	m := validManifest()
+	scenarioByCohort(t, &m, CohortAppAll).Organization.Login = ""
+
+	report, err := RunOffline(context.Background(), m)
+	if err != nil {
+		t.Fatalf("RunOffline returned error: %v", err)
+	}
+	affected := caseResult(t, report, string(CohortAppAll))
+	if affected.Status != StatusUnresolved || affected.Reason != "organization_identity_unverified" || affected.DeleteRequests != 0 || affected.RestoreRequests != 0 {
+		t.Errorf("missing organization login result = %#v, want unresolved with zero writes", affected)
+	}
+	for _, cohort := range []CredentialCohort{CohortAppSelected, CohortClassicPAT} {
+		independent := caseResult(t, report, string(cohort))
+		if independent.Status != StatusSimulatedPass || independent.DeleteRequests != 1 || independent.RestoreRequests != 1 {
+			t.Errorf("independent %s result = %#v, want simulated pass", cohort, independent)
+		}
+	}
+}
+
+func TestManifestRejectsConflictingOrganizationIdentityAcrossCohorts(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*Manifest)
+	}{
+		{
+			name: "same ID with different login",
+			mutate: func(m *Manifest) {
+				scenarioByCohort(t, m, CohortAppSelected).Organization.Login = "different-offline-org"
+			},
+		},
+		{
+			name: "same login with different ID",
+			mutate: func(m *Manifest) {
+				scenarioByCohort(t, m, CohortAppSelected).Organization.ID++
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := validManifest()
+			tc.mutate(&m)
+			if err := m.Validate(); err == nil {
+				t.Fatal("Validate accepted conflicting organization identities")
+			} else if strings.Contains(err.Error(), "different-offline-org") {
+				t.Errorf("Validate disclosed a login: %v", err)
+			}
+		})
+	}
+}
+
 func TestPATMaintainerMayBeDistinctNonTargetMemberInItsCohort(t *testing.T) {
 	m := validManifest()
 	pat := m.Cases[2].Credential.PAT
