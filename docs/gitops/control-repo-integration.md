@@ -152,6 +152,37 @@ repo to execute a saved plan, and it does not prevent GitHub state from changing
 after collection. `config apply --check` remains best-effort, non-mutating
 preflight rather than a transaction guarantee.
 
+### Checking convergence after apply
+
+A successful apply means every executed GitHub call returned without error.
+Octostate does not read the results back. To check what GitHub now holds, run
+a fresh live `config plan` with the same approved configuration after apply:
+
+```bash
+plan_output="$(octostate config plan --config-dir ./config --expected-org "$expected_org")"
+jq -e '.desired_config_identity == $id' --arg id "$reviewed_config_identity" <<<"$plan_output" >/dev/null
+jq '.summary' <<<"$plan_output"
+```
+
+Read the result as follows:
+
+- **Executable actions remaining** (`summary.executable_actions`) are writes
+  that did not take effect, or changes made by someone else since the apply.
+- **Non-executable desired actions** are creates or updates Octostate can't
+  perform, such as a repository create whose template is unavailable. They
+  stay until the config or the live prerequisites change.
+- **Unresolved memberships** (`summary.has_unresolved`) are team memberships
+  whose origin couldn't be determined. Octostate doesn't act on them.
+- **Pending state:** an organization invitation stays pending until the user
+  accepts it, and a team membership GitHub accepted as pending can be planned
+  again until it becomes active.
+
+Zero executable actions alone doesn't establish convergence: check the
+non-executable and unresolved counts as well. Unsupported delete and remove
+drift is reported in the same plan and is expected to remain. This check is a
+read-only observation, not a guarantee, since other writers can change the
+organization at any time.
+
 ## Optional Reusable Configuration-Review Workflow
 
 Octostate publishes
