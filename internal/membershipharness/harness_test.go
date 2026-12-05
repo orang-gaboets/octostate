@@ -466,6 +466,22 @@ func TestVerifiedPATActorRoleConflictsAreUnresolvedBeforeMutations(t *testing.T)
 			s.Credential.PAT.OrganizationRole = "owner"
 			s.Credential.PAT.TeamRole = "member"
 			s.Credential.PAT.TeamRoleVerified = true
+			for i := range s.Members {
+				if s.Members[i].UserID == s.Credential.PAT.ActorID {
+					s.Members[i].OrganizationRole = "owner"
+				}
+			}
+		}},
+		{name: "verified team role without listed actor", mutate: func(s *Scenario) {
+			s.Credential.PAT.OrganizationRole = "owner"
+			s.Credential.PAT.TeamRole = "member"
+			s.Credential.PAT.TeamRoleVerified = true
+			for i := range s.Members {
+				if s.Members[i].UserID == s.Credential.PAT.ActorID {
+					s.Members = append(s.Members[:i], s.Members[i+1:]...)
+					break
+				}
+			}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
