@@ -15,11 +15,17 @@ import (
 var errUnexpectedOfflineHost = errors.New("offline transport rejected an unapproved host")
 
 type offlineTransport struct {
-	scenario      Scenario
-	targetPresent map[int64]bool
-	controls      []MembershipEvidence
-	requests      []requestRecord
-	fault         fault
+	scenario           Scenario
+	targetPresent      map[int64]bool
+	restoredMembership map[int64]restoredMembershipState
+	controls           []MembershipEvidence
+	requests           []requestRecord
+	fault              fault
+}
+
+type restoredMembershipState struct {
+	State string `json:"state"`
+	Role  string `json:"role"`
 }
 
 type requestRecord struct {
@@ -35,9 +41,10 @@ func newOfflineTransport(scenario Scenario) *offlineTransport {
 		return scenario.Targets[i].Identity.ID < scenario.Targets[j].Identity.ID
 	})
 	transport := &offlineTransport{
-		scenario:      scenario,
-		targetPresent: make(map[int64]bool, len(scenario.Targets)),
-		fault:         scenario.fault,
+		scenario:           scenario,
+		targetPresent:      make(map[int64]bool, len(scenario.Targets)),
+		restoredMembership: make(map[int64]restoredMembershipState, len(scenario.Targets)),
+		fault:              scenario.fault,
 	}
 	for _, target := range scenario.Targets {
 		transport.targetPresent[target.Identity.ID] = target.TargetedStatus == http.StatusOK && target.TargetedMembership != nil
@@ -89,13 +96,17 @@ func (t *offlineTransport) identity(req *http.Request) (*http.Response, error) {
 		return nil, errors.New("offline transport rejected an unpinned identity path")
 	}
 	id := target.Identity.ID
-	if t.fault == faultLoginReassigned {
+	if t.fault == faultIdentityWrongID {
 		id++
+	}
+	currentLogin := login
+	if t.fault == faultLoginReassigned {
+		currentLogin = "offline-renamed-user"
 	}
 	data, _ := json.Marshal(struct {
 		ID    int64  `json:"id"`
 		Login string `json:"login"`
-	}{ID: id, Login: login})
+	}{ID: id, Login: currentLogin})
 	response := responseFor(req, http.StatusOK)
 	response.Body = io.NopCloser(strings.NewReader(string(data)))
 	t.requests = append(t.requests, requestRecord{Method: http.MethodGet, Path: req.URL.Path, Status: http.StatusOK})
@@ -133,6 +144,7 @@ func (t *offlineTransport) delete(req *http.Request, index int, target TargetCas
 	}
 	if status == http.StatusNoContent {
 		t.targetPresent[target.Identity.ID] = false
+		delete(t.restoredMembership, target.Identity.ID)
 		if t.fault == faultControlChanged {
 			for i := range t.scenario.Members {
 				if !isTarget(t.scenario, t.scenario.Members[i].UserID) {
@@ -199,11 +211,19 @@ func (t *offlineTransport) restore(index int, target TargetCase, req *http.Reque
 	case faultRestoreNoCommitThen403:
 		restoreCommits = index != 0
 	}
+	membership := restoredMembershipState{State: "active", Role: "member"}
+	if t.fault == faultRestoreWrongMembership {
+		membership.State = "pending"
+	}
 	if restoreCommits {
 		t.targetPresent[target.Identity.ID] = true
+		t.restoredMembership[target.Identity.ID] = membership
 	}
 	t.requests = append(t.requests, requestRecord{Method: http.MethodPut, Path: path, Status: http.StatusOK})
-	return responseFor(req, http.StatusOK), nil
+	response := responseFor(req, http.StatusOK)
+	data, _ := json.Marshal(membership)
+	response.Body = io.NopCloser(strings.NewReader(string(data)))
+	return response, nil
 }
 
 func (t *offlineTransport) targetForPath(got string) (int, TargetCase, bool) {

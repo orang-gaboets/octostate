@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -729,6 +730,8 @@ func TestResetFailuresAreReportedWithoutRetry(t *testing.T) {
 		{name: "control changes during reset", fault: faultControlChangedOnReset, wantStatus: StatusUncertain, wantReason: "control_state_changed", wantReset: TargetCompleted},
 		{name: "success response without restored state", fault: faultRestoreSuccessNoCommit, wantStatus: StatusUncertain, wantReason: "restore_state_unverified", wantReset: TargetUncertain},
 		{name: "login reassigned before reset", fault: faultLoginReassigned, wantStatus: StatusUncertain, wantReason: "restore_identity_unverified", wantReset: TargetUncertain},
+		{name: "identity returns wrong numeric ID", fault: faultIdentityWrongID, wantStatus: StatusUncertain, wantReason: "restore_identity_unverified", wantReset: TargetUncertain},
+		{name: "successful response has wrong membership state", fault: faultRestoreWrongMembership, wantStatus: StatusUncertain, wantReason: "restore_state_unverified", wantReset: TargetUncertain},
 		{name: "control changes and target stays absent", fault: faultControlChangedNoCommit, wantStatus: StatusUncertain, wantReason: "control_state_changed", wantReset: TargetUncertain},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -740,7 +743,7 @@ func TestResetFailuresAreReportedWithoutRetry(t *testing.T) {
 			}
 			result := caseResult(t, report, string(CohortAppAll))
 			wantRestoreRequests := 1
-			if tc.fault == faultLoginReassigned {
+			if tc.fault == faultLoginReassigned || tc.fault == faultIdentityWrongID {
 				wantRestoreRequests = 0
 			}
 			if result.Status != tc.wantStatus || result.Reason != tc.wantReason || result.DeleteRequests != 1 || result.RestoreRequests != wantRestoreRequests {
@@ -761,6 +764,7 @@ func TestPartialResetReportsCompletedFailedAndUnattemptedTargets(t *testing.T) {
 	}{
 		{name: "first restore completed", fault: faultRestore403Second, wantReset: []TargetStatus{TargetCompleted, TargetFailed, TargetUnattempted}},
 		{name: "first success did not restore state", fault: faultRestoreNoCommitThen403, wantReset: []TargetStatus{TargetUncertain, TargetUnattempted, TargetUnattempted}},
+		{name: "first success restored wrong membership state", fault: faultRestoreWrongMembership, wantReset: []TargetStatus{TargetUncertain, TargetUnattempted, TargetUnattempted}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			manifest := validManifest()
@@ -775,7 +779,7 @@ func TestPartialResetReportsCompletedFailedAndUnattemptedTargets(t *testing.T) {
 			result := caseResult(t, report, string(CohortAppAll))
 			wantRestoreRequests := 2
 			wantStatus := StatusFailed
-			if tc.fault == faultRestoreNoCommitThen403 {
+			if tc.fault == faultRestoreNoCommitThen403 || tc.fault == faultRestoreWrongMembership {
 				wantRestoreRequests = 1
 				wantStatus = StatusUncertain
 			}
@@ -788,6 +792,39 @@ func TestPartialResetReportsCompletedFailedAndUnattemptedTargets(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestEachRestoreHasFreshIdentityReadImmediatelyBeforePut(t *testing.T) {
+	scenario := validManifest().Cases[0]
+	addTwoExtraTargets(t, &scenario)
+	transport := newOfflineTransport(scenario)
+	targets := append([]TargetCase(nil), scenario.Targets...)
+	sort.Slice(targets, func(i, j int) bool { return targets[i].Identity.ID < targets[j].Identity.ID })
+	for _, target := range targets {
+		transport.targetPresent[target.Identity.ID] = false
+	}
+	client, err := newOfflineHTTPClient(transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := CaseResult{Targets: make([]TargetResult, len(targets))}
+	removed := []int{0, 1, 2}
+	if !executeRestores(context.Background(), client, scenario, targets, removed, transport, &result) {
+		t.Fatalf("executeRestores failed: %#v", result)
+	}
+	if len(transport.requests) != 6 {
+		t.Fatalf("request sequence = %#v, want three GET/PUT pairs", transport.requests)
+	}
+	for i := 0; i < len(transport.requests); i += 2 {
+		identity, restore := transport.requests[i], transport.requests[i+1]
+		if identity.Method != http.MethodGet || !strings.HasPrefix(identity.Path, "/users/") || restore.Method != http.MethodPut {
+			t.Fatalf("request pair %d = %#v, %#v; want identity GET immediately before restore PUT", i/2, identity, restore)
+		}
+		wantLogin := targets[i/2].Identity.Login
+		if identity.Path != "/users/"+wantLogin || restore.Path != membershipPath(scenario.Organization.ID, scenario.Team.ID, wantLogin) {
+			t.Fatalf("request paths = %q then %q, want fresh identity check and restore for %q", identity.Path, restore.Path, wantLogin)
+		}
 	}
 }
 
@@ -1188,10 +1225,15 @@ func TestDecoderToRunnerRequiresExplicitVisibilityHierarchyAndMemberLists(t *tes
 		mutate func(map[string]any)
 	}{
 		{"restricted visibility omitted", func(c map[string]any) { delete(c, "restricted_visibility") }},
+		{"restricted visibility null", func(c map[string]any) { c["restricted_visibility"] = nil }},
 		{"team parent omitted", func(c map[string]any) { delete(c["team"].(map[string]any), "parent_id") }},
 		{"team children omitted", func(c map[string]any) { delete(c["team"].(map[string]any), "children") }},
+		{"team children null", func(c map[string]any) { c["team"].(map[string]any)["children"] = nil }},
 		{"revalidation children omitted", func(c map[string]any) {
 			delete(c["targets"].([]any)[0].(map[string]any)["revalidation"].(map[string]any), "children")
+		}},
+		{"revalidation children null", func(c map[string]any) {
+			c["targets"].([]any)[0].(map[string]any)["revalidation"].(map[string]any)["children"] = nil
 		}},
 		{"members omitted", func(c map[string]any) { delete(c, "members") }},
 		{"members null", func(c map[string]any) { c["members"] = nil }},

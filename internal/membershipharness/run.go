@@ -224,20 +224,25 @@ func executeRestores(ctx context.Context, client *http.Client, scenario Scenario
 		if err != nil {
 			return failReset(result, targets, removed, position, i, transport, "restore_outcome_uncertain", TargetUncertain)
 		}
-		_ = response.Body.Close()
 		if response.StatusCode != http.StatusOK {
+			_ = response.Body.Close()
 			status := statusForMutationResponse(response)
 			result.Status = status
 			return failResetWithStatus(result, targets, removed, position, i, transport, "restore_"+mutationErrorCode(response), targetStatusFor(status), status)
 		}
+		var restored restoredMembershipState
+		decodeErr = json.NewDecoder(response.Body).Decode(&restored)
+		_ = response.Body.Close()
+		modeled, exists := transport.restoredMembership[target.Identity.ID]
+		restoredVerified := decodeErr == nil && exists && transport.targetPresent[target.Identity.ID] && restored.State == "active" && restored.Role == "member" && restored == modeled && modeled.State == "active" && modeled.Role == "member"
 		if !transport.controlsUnchanged() {
 			targetStatus := TargetUncertain
-			if transport.targetPresent[target.Identity.ID] {
+			if restoredVerified {
 				targetStatus = TargetCompleted
 			}
 			return failReset(result, targets, removed, position, i, transport, "control_state_changed", targetStatus)
 		}
-		if !transport.targetPresent[target.Identity.ID] {
+		if !restoredVerified {
 			return failReset(result, targets, removed, position, i, transport, "restore_state_unverified", TargetUncertain)
 		}
 		result.Targets[i].ResetStatus = TargetCompleted
