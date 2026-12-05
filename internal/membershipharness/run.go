@@ -288,8 +288,8 @@ func preflightTarget(manifest Manifest, scenario Scenario, target TargetCase) (C
 	if reason := validateCredential(scenario, target, manifest.EvaluationTime); reason != "" {
 		return StatusIneligible, reason
 	}
-	if reason := validatePATActorRoles(scenario); reason != "" {
-		return StatusUnresolved, reason
+	if status, reason := validatePATActorMembership(scenario); reason != "" {
+		return status, reason
 	}
 	if reason := validateAuthorization(manifest, scenario, target, target.Authorization, "remove"); reason != "" {
 		return StatusIneligible, reason
@@ -313,29 +313,33 @@ func preflightTarget(manifest Manifest, scenario Scenario, target TargetCase) (C
 	return validateDirectMembership(*listed)
 }
 
-func validatePATActorRoles(scenario Scenario) string {
+func validatePATActorMembership(scenario Scenario) (CaseStatus, string) {
 	pat := scenario.Credential.PAT
 	if scenario.Cohort != CohortClassicPAT || pat == nil {
-		return ""
+		return statusEligible, ""
 	}
-	var actor *MembershipEvidence
-	for i := range scenario.Members {
-		if scenario.Members[i].UserID == pat.ActorID {
-			actor = &scenario.Members[i]
-			break
+	actor, found := memberByID(scenario.Members, pat.ActorID)
+	if !found {
+		if pat.TeamRoleVerified {
+			return StatusUnresolved, "pat_actor_membership_unverified"
 		}
-	}
-	if pat.TeamRoleVerified && actor == nil {
-		return "pat_actor_membership_unverified"
-	}
-	if actor == nil {
-		return ""
+		return statusEligible, ""
 	}
 	if (pat.OrganizationRoleVerified && pat.OrganizationRole != actor.OrganizationRole) ||
 		(pat.TeamRoleVerified && pat.TeamRole != actor.TeamRole) {
-		return "pat_actor_role_conflict"
+		return StatusUnresolved, "pat_actor_role_conflict"
 	}
-	return ""
+	switch actor.OrganizationState {
+	case "active":
+	case "pending", "suspended":
+		return StatusIneligible, "pat_actor_organization_membership_inactive"
+	default:
+		return StatusUnresolved, "pat_actor_organization_membership_state_unknown"
+	}
+	if pat.TeamRoleVerified && pat.TeamRole == "maintainer" && actor.TeamState != "active" {
+		return StatusUnresolved, "pat_actor_membership_unverified"
+	}
+	return statusEligible, ""
 }
 
 func validateOrganizationAndTeam(manifest Manifest, scenario Scenario) (CaseStatus, string) {
@@ -389,6 +393,15 @@ func hasControlMembership(scenario Scenario) bool {
 		}
 	}
 	return false
+}
+
+func memberByID(members []MembershipEvidence, id int64) (MembershipEvidence, bool) {
+	for _, member := range members {
+		if member.UserID == id {
+			return member, true
+		}
+	}
+	return MembershipEvidence{}, false
 }
 
 func listedMembership(scenario Scenario, identity TargetIdentity) (*MembershipEvidence, int) {
@@ -523,9 +536,12 @@ func validatePATCredential(scenario Scenario, deadline time.Time) string {
 	if strings.TrimSpace(pat.ScopesHeader) != "write:org" {
 		return "pat_scope_outside_ceiling"
 	}
+	if pat.TeamRoleVerified && pat.TeamID != scenario.Team.ID {
+		return "pat_team_identity_mismatch"
+	}
 	organizationRoleVerified := pat.OrganizationRoleVerified && (pat.OrganizationRole == "member" || pat.OrganizationRole == "owner")
 	organizationOwner := organizationRoleVerified && pat.OrganizationRole == "owner"
-	teamMaintainer := pat.TeamID == scenario.Team.ID && pat.TeamRoleVerified && pat.TeamRole == "maintainer"
+	teamMaintainer := pat.TeamRoleVerified && pat.TeamRole == "maintainer"
 	if !organizationRoleVerified || (!organizationOwner && !teamMaintainer) {
 		return "pat_actor_role_unverified"
 	}

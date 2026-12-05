@@ -283,8 +283,6 @@ func TestRunOfflineRejectsInvalidManifestBeforeRunningCases(t *testing.T) {
 		{name: "shared cohort credential reference", mutate: func(m *Manifest) { m.Cases[1].Credential.App.TokenRef = m.Cases[0].Credential.App.TokenRef }},
 		{name: "PAT actor overlaps fixture identity", mutate: func(m *Manifest) { m.Cases[2].Credential.PAT.ActorID = m.Cases[0].Targets[0].Identity.ID }},
 		{name: "PAT actor is target", mutate: func(m *Manifest) { m.Cases[2].Credential.PAT.ActorID = m.Cases[2].Targets[0].Identity.ID }},
-		{name: "PAT maintainer missing from complete member list", mutate: func(m *Manifest) { m.Cases[2].Members = m.Cases[2].Members[:2] }},
-		{name: "PAT maintainer listed with wrong role", mutate: func(m *Manifest) { m.Cases[2].Members[2].TeamRole = "member" }},
 		{name: "credential reference is not synthetic", mutate: func(m *Manifest) { m.Cases[0].Credential.App.TokenRef = "synthetic-bearer value" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -428,29 +426,95 @@ func TestOfflineEligibilityRejectsInvalidSelectedRepositoryIDs(t *testing.T) {
 }
 
 func TestVerifiedOrganizationOwnerIsAnEligiblePATActor(t *testing.T) {
-	manifest := validManifest()
-	scenario := scenarioByCohort(t, &manifest, CohortClassicPAT)
-	pat := scenario.Credential.PAT
-	pat.OrganizationRole = "owner"
-	pat.TeamRole = "member"
-	actorFound := false
-	for i := range scenario.Members {
-		if scenario.Members[i].UserID == pat.ActorID {
-			scenario.Members[i].OrganizationRole = "owner"
-			scenario.Members[i].TeamRole = "member"
-			actorFound = true
-		}
+	for _, tc := range []struct {
+		name       string
+		mutate     func(*Scenario)
+		wantStatus CaseStatus
+	}{
+		{name: "verified team role", wantStatus: StatusSimulatedPass},
+		{name: "no team role or listed actor", mutate: func(s *Scenario) {
+			s.Credential.PAT.TeamRoleVerified = false
+			s.Credential.PAT.TeamID = 0
+			s.Credential.PAT.TeamRole = ""
+			s.Members = s.Members[:2]
+		}, wantStatus: StatusSimulatedPass},
+		{name: "verified team role for a different team", mutate: func(s *Scenario) {
+			s.Credential.PAT.TeamID++
+		}, wantStatus: StatusIneligible},
+		{name: "suspended organization membership", mutate: func(s *Scenario) {
+			s.Members[2].OrganizationState = "suspended"
+		}, wantStatus: StatusIneligible},
+		{name: "pending organization membership", mutate: func(s *Scenario) {
+			s.Members[2].OrganizationState = "pending"
+		}, wantStatus: StatusIneligible},
+		{name: "unknown organization membership state", mutate: func(s *Scenario) {
+			s.Members[2].OrganizationState = "unknown"
+		}, wantStatus: StatusUnresolved},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := validManifest()
+			scenario := scenarioByCohort(t, &manifest, CohortClassicPAT)
+			pat := scenario.Credential.PAT
+			pat.OrganizationRole = "owner"
+			pat.TeamRole = "member"
+			scenario.Members[2].OrganizationRole = "owner"
+			scenario.Members[2].TeamRole = "member"
+			if tc.mutate != nil {
+				tc.mutate(scenario)
+			}
+			report, err := RunOffline(context.Background(), manifest)
+			if err != nil {
+				t.Fatalf("RunOffline returned error: %v", err)
+			}
+			result := caseResult(t, report, string(CohortClassicPAT))
+			if result.Status != tc.wantStatus {
+				t.Fatalf("verified owner PAT result = %#v, want %q", result, tc.wantStatus)
+			}
+			if tc.wantStatus == StatusSimulatedPass {
+				if !result.Restored {
+					t.Fatalf("verified owner PAT result = %#v, want restored target", result)
+				}
+			} else if result.DeleteRequests != 0 || result.RestoreRequests != 0 {
+				t.Fatalf("verified owner PAT result = %#v, want zero simulated mutations", result)
+			}
+		})
 	}
-	if !actorFound {
-		t.Fatal("PAT actor membership missing")
-	}
-	report, err := RunOffline(context.Background(), manifest)
-	if err != nil {
-		t.Fatalf("RunOffline returned error: %v", err)
-	}
-	result := caseResult(t, report, string(CohortClassicPAT))
-	if result.Status != StatusSimulatedPass || !result.Restored {
-		t.Fatalf("verified owner PAT result = %#v, want simulated pass", result)
+}
+
+func TestPATMaintainerMembershipConflictsPreserveAppCohortResults(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*Scenario)
+	}{
+		{name: "missing from complete member list", mutate: func(s *Scenario) { s.Members = s.Members[:2] }},
+		{name: "listed with wrong role", mutate: func(s *Scenario) { s.Members[2].TeamRole = "member" }},
+		{name: "listed with inactive team membership", mutate: func(s *Scenario) { s.Members[2].TeamState = "pending" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := validManifest()
+			tc.mutate(scenarioByCohort(t, &manifest, CohortClassicPAT))
+			data, err := json.Marshal(manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest, err = DecodeManifest(bytes.NewReader(data))
+			if err != nil {
+				t.Fatalf("DecodeManifest returned error: %v", err)
+			}
+			report, err := RunOffline(context.Background(), manifest)
+			if err != nil {
+				t.Fatalf("RunOffline returned error: %v", err)
+			}
+			result := caseResult(t, report, string(CohortClassicPAT))
+			if result.Status != StatusUnresolved || result.DeleteRequests != 0 || result.RestoreRequests != 0 {
+				t.Fatalf("PAT maintainer result = %#v, want unresolved with zero simulated mutations", result)
+			}
+			for _, cohort := range []CredentialCohort{CohortAppAll, CohortAppSelected} {
+				if app := caseResult(t, report, string(cohort)); app.Status != StatusSimulatedPass {
+					t.Errorf("App result = %#v, want independent simulated pass", app)
+				}
+			}
+		})
 	}
 }
 
