@@ -36,6 +36,21 @@ func newRestoreRequest(organizationID, teamID int64, username string) (*http.Req
 	return newMembershipRequest(http.MethodPut, organizationID, teamID, username, body)
 }
 
+func newIdentityRequest(username string) (*http.Request, error) {
+	if !validLogin(username) {
+		return nil, errors.New("offline identity request has invalid pinned login")
+	}
+	u := url.URL{Scheme: "https", Host: "api.github.com", Path: "/users/" + url.PathEscape(username)}
+	req, err := http.NewRequest(http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, fmt.Errorf("create offline identity request: %w", err)
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", apiVersion)
+	req.Header.Set("User-Agent", "octostate-membership-harness/offline")
+	return req, nil
+}
+
 func newMembershipRequest(method string, organizationID, teamID int64, username string, body []byte) (*http.Request, error) {
 	if organizationID <= 0 || teamID <= 0 || !validLogin(username) {
 		return nil, errors.New("offline membership request has invalid pinned identity")

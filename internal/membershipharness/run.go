@@ -2,6 +2,7 @@ package membershipharness
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -62,9 +63,6 @@ func runScenario(ctx context.Context, manifest Manifest, scenario Scenario) Case
 	}
 	result.RepeatNoop = true
 	if !executeRestores(ctx, client, scenario, targets, removed, transport, &result) {
-		return result
-	}
-	if !verifyRestoration(removed, transport, &result) {
 		return result
 	}
 	result.Status = StatusSimulatedPass
@@ -201,39 +199,68 @@ func verifyRemoval(manifest Manifest, scenario Scenario, targets []TargetCase, r
 func executeRestores(ctx context.Context, client *http.Client, scenario Scenario, targets []TargetCase, removed []int, transport *offlineTransport, result *CaseResult) bool {
 	for position, i := range removed {
 		target := targets[i]
+		identityRequest, err := newIdentityRequest(target.Identity.Login)
+		if err != nil {
+			return failReset(result, targets, removed, position, i, transport, "restore_identity_unverified", TargetUncertain)
+		}
+		identityResponse, err := client.Do(identityRequest.WithContext(ctx))
+		if err != nil {
+			return failReset(result, targets, removed, position, i, transport, "restore_identity_unverified", TargetUncertain)
+		}
+		var identity struct {
+			ID    int64  `json:"id"`
+			Login string `json:"login"`
+		}
+		decodeErr := json.NewDecoder(identityResponse.Body).Decode(&identity)
+		_ = identityResponse.Body.Close()
+		if identityResponse.StatusCode != http.StatusOK || decodeErr != nil || identity.ID != target.Identity.ID || !strings.EqualFold(identity.Login, target.Identity.Login) {
+			return failReset(result, targets, removed, position, i, transport, "restore_identity_unverified", TargetUncertain)
+		}
 		request, err := newRestoreRequest(scenario.Organization.ID, scenario.Team.ID, target.Identity.Login)
 		if err != nil {
-			result.Status = StatusUncertain
-			result.Reason = "restore_request_invalid"
-			result.Targets[i].ResetStatus = TargetUncertain
-			reconcileResetPostconditions(targets, removed[:position], transport, result)
-			markResetUnattempted(result.Targets, removed[position+1:])
-			return false
+			return failReset(result, targets, removed, position, i, transport, "restore_request_invalid", TargetUncertain)
 		}
 		response, err := client.Do(request.WithContext(ctx))
 		if err != nil {
-			result.RestoreRequests = transport.restoreRequestCount()
-			result.Status = StatusUncertain
-			result.Reason = "restore_outcome_uncertain"
-			result.Targets[i].ResetStatus = TargetUncertain
-			reconcileResetPostconditions(targets, removed[:position], transport, result)
-			markResetUnattempted(result.Targets, removed[position+1:])
-			return false
+			return failReset(result, targets, removed, position, i, transport, "restore_outcome_uncertain", TargetUncertain)
 		}
 		_ = response.Body.Close()
 		if response.StatusCode != http.StatusOK {
-			result.RestoreRequests = transport.restoreRequestCount()
-			result.Status = statusForMutationResponse(response)
-			result.Reason = "restore_" + mutationErrorCode(response)
-			result.Targets[i].ResetStatus = targetStatusFor(result.Status)
-			reconcileResetPostconditions(targets, removed[:position], transport, result)
-			markResetUnattempted(result.Targets, removed[position+1:])
-			return false
+			status := statusForMutationResponse(response)
+			result.Status = status
+			return failResetWithStatus(result, targets, removed, position, i, transport, "restore_"+mutationErrorCode(response), targetStatusFor(status), status)
 		}
-		result.Targets[i].ResetStatus = TargetUncertain
+		if !transport.controlsUnchanged() {
+			targetStatus := TargetUncertain
+			if transport.targetPresent[target.Identity.ID] {
+				targetStatus = TargetCompleted
+			}
+			return failReset(result, targets, removed, position, i, transport, "control_state_changed", targetStatus)
+		}
+		if !transport.targetPresent[target.Identity.ID] {
+			return failReset(result, targets, removed, position, i, transport, "restore_state_unverified", TargetUncertain)
+		}
+		result.Targets[i].ResetStatus = TargetCompleted
 	}
 	result.RestoreRequests = transport.restoreRequestCount()
+	result.ControlsUnchanged = true
+	result.Restored = true
 	return true
+}
+
+func failReset(result *CaseResult, targets []TargetCase, removed []int, position, current int, transport *offlineTransport, reason string, status TargetStatus) bool {
+	return failResetWithStatus(result, targets, removed, position, current, transport, reason, status, StatusUncertain)
+}
+
+func failResetWithStatus(result *CaseResult, targets []TargetCase, removed []int, position, current int, transport *offlineTransport, reason string, targetStatus TargetStatus, caseStatus CaseStatus) bool {
+	result.RestoreRequests = transport.restoreRequestCount()
+	result.Status = caseStatus
+	result.Reason = reason
+	result.Targets[current].ResetStatus = targetStatus
+	reconcileResetPostconditions(targets, removed[:position], transport, result)
+	markResetUnattempted(result.Targets, removed[position+1:])
+	result.ControlsUnchanged = transport.controlsUnchanged()
+	return false
 }
 
 func reconcileResetPostconditions(targets []TargetCase, indexes []int, transport *offlineTransport, result *CaseResult) {
@@ -244,31 +271,6 @@ func reconcileResetPostconditions(targets []TargetCase, indexes []int, transport
 			result.Targets[index].ResetStatus = TargetUncertain
 		}
 	}
-}
-
-func verifyRestoration(removed []int, transport *offlineTransport, result *CaseResult) bool {
-	allRestored := true
-	for _, target := range removed {
-		if transport.targetPresent[transport.scenario.Targets[target].Identity.ID] {
-			result.Targets[target].ResetStatus = TargetCompleted
-		} else {
-			result.Targets[target].ResetStatus = TargetUncertain
-			allRestored = false
-		}
-	}
-	result.ControlsUnchanged = transport.controlsUnchanged()
-	if !result.ControlsUnchanged {
-		result.Status = StatusUncertain
-		result.Reason = "control_state_changed"
-		return false
-	}
-	if !allRestored {
-		result.Status = StatusUncertain
-		result.Reason = "restore_state_unverified"
-		return false
-	}
-	result.Restored = true
-	return true
 }
 
 func markResetUnattempted(targets []TargetResult, indexes []int) {

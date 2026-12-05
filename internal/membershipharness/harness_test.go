@@ -728,6 +728,7 @@ func TestResetFailuresAreReportedWithoutRetry(t *testing.T) {
 		{name: "timeout after commit", fault: faultRestoreTimeoutAfter, wantStatus: StatusUncertain, wantReason: "restore_outcome_uncertain", wantReset: TargetUncertain},
 		{name: "control changes during reset", fault: faultControlChangedOnReset, wantStatus: StatusUncertain, wantReason: "control_state_changed", wantReset: TargetCompleted},
 		{name: "success response without restored state", fault: faultRestoreSuccessNoCommit, wantStatus: StatusUncertain, wantReason: "restore_state_unverified", wantReset: TargetUncertain},
+		{name: "login reassigned before reset", fault: faultLoginReassigned, wantStatus: StatusUncertain, wantReason: "restore_identity_unverified", wantReset: TargetUncertain},
 		{name: "control changes and target stays absent", fault: faultControlChangedNoCommit, wantStatus: StatusUncertain, wantReason: "control_state_changed", wantReset: TargetUncertain},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -738,7 +739,11 @@ func TestResetFailuresAreReportedWithoutRetry(t *testing.T) {
 				t.Fatalf("RunOffline returned error: %v", err)
 			}
 			result := caseResult(t, report, string(CohortAppAll))
-			if result.Status != tc.wantStatus || result.Reason != tc.wantReason || result.DeleteRequests != 1 || result.RestoreRequests != 1 {
+			wantRestoreRequests := 1
+			if tc.fault == faultLoginReassigned {
+				wantRestoreRequests = 0
+			}
+			if result.Status != tc.wantStatus || result.Reason != tc.wantReason || result.DeleteRequests != 1 || result.RestoreRequests != wantRestoreRequests {
 				t.Fatalf("result = %#v, want reset status %q reason %q and exactly one reset request", result, tc.wantStatus, tc.wantReason)
 			}
 			if result.Targets[0].ResetStatus != tc.wantReset {
@@ -755,7 +760,7 @@ func TestPartialResetReportsCompletedFailedAndUnattemptedTargets(t *testing.T) {
 		wantReset []TargetStatus
 	}{
 		{name: "first restore completed", fault: faultRestore403Second, wantReset: []TargetStatus{TargetCompleted, TargetFailed, TargetUnattempted}},
-		{name: "first success did not restore state", fault: faultRestoreNoCommitThen403, wantReset: []TargetStatus{TargetUncertain, TargetFailed, TargetUnattempted}},
+		{name: "first success did not restore state", fault: faultRestoreNoCommitThen403, wantReset: []TargetStatus{TargetUncertain, TargetUnattempted, TargetUnattempted}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			manifest := validManifest()
@@ -768,8 +773,14 @@ func TestPartialResetReportsCompletedFailedAndUnattemptedTargets(t *testing.T) {
 				t.Fatalf("RunOffline returned error: %v", err)
 			}
 			result := caseResult(t, report, string(CohortAppAll))
-			if result.Status != StatusFailed || result.DeleteRequests != 3 || result.RestoreRequests != 2 || result.Restored {
-				t.Fatalf("partial reset result = %#v, want failed after two resets and no full restore", result)
+			wantRestoreRequests := 2
+			wantStatus := StatusFailed
+			if tc.fault == faultRestoreNoCommitThen403 {
+				wantRestoreRequests = 1
+				wantStatus = StatusUncertain
+			}
+			if result.Status != wantStatus || result.DeleteRequests != 3 || result.RestoreRequests != wantRestoreRequests || result.Restored {
+				t.Fatalf("partial reset result = %#v, want stop after %d reset request(s)", result, wantRestoreRequests)
 			}
 			for i, status := range tc.wantReset {
 				if result.Targets[i].ResetStatus != status {

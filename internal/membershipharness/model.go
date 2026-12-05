@@ -318,4 +318,5 @@ const (
 	faultRestoreSuccessNoCommit fault = "restore_success_no_commit"
 	faultControlChangedNoCommit fault = "control_changed_no_restore_commit"
 	faultRestoreNoCommitThen403 fault = "restore_no_commit_then_403"
+	faultLoginReassigned        fault = "login_reassigned_before_restore"
 )

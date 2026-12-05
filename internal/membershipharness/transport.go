@@ -1,6 +1,7 @@
 package membershipharness
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -59,6 +60,9 @@ func (t *offlineTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	if req.Header.Get("User-Agent") != "octostate-membership-harness/offline" {
 		return nil, errors.New("offline transport rejected an unexpected client")
 	}
+	if req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/users/") {
+		return t.identity(req)
+	}
 	targetIndex, target, ok := t.targetForPath(req.URL.Path)
 	if !ok {
 		return nil, errors.New("offline transport rejected an unpinned request path")
@@ -70,6 +74,32 @@ func (t *offlineTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		return t.restore(targetIndex, target, req)
 	}
 	return nil, errors.New("offline transport rejected an unapproved HTTP method")
+}
+
+func (t *offlineTransport) identity(req *http.Request) (*http.Response, error) {
+	login := strings.TrimPrefix(req.URL.Path, "/users/")
+	var target *TargetCase
+	for i := range t.scenario.Targets {
+		if t.scenario.Targets[i].Identity.Login == login {
+			target = &t.scenario.Targets[i]
+			break
+		}
+	}
+	if target == nil {
+		return nil, errors.New("offline transport rejected an unpinned identity path")
+	}
+	id := target.Identity.ID
+	if t.fault == faultLoginReassigned {
+		id++
+	}
+	data, _ := json.Marshal(struct {
+		ID    int64  `json:"id"`
+		Login string `json:"login"`
+	}{ID: id, Login: login})
+	response := responseFor(req, http.StatusOK)
+	response.Body = io.NopCloser(strings.NewReader(string(data)))
+	t.requests = append(t.requests, requestRecord{Method: http.MethodGet, Path: req.URL.Path, Status: http.StatusOK})
+	return response, nil
 }
 
 func (t *offlineTransport) delete(req *http.Request, index int, target TargetCase) (*http.Response, error) {
