@@ -775,6 +775,25 @@ func TestVerifiedAbsenceRequiresCompleteConsistentReads(t *testing.T) {
 	}
 }
 
+func TestVerifiedAbsenceRejectsDuplicateTargetLogins(t *testing.T) {
+	manifest := validManifest()
+	scenario := &manifest.Cases[0]
+	scenario.Members = []MembershipEvidence{}
+	first := &scenario.Targets[0]
+	first.TargetedStatus = http.StatusNotFound
+	first.TargetedMembership = nil
+	first.Revalidation = nil
+	second := *first
+	second.Identity = TargetIdentity{ID: 408000251, Login: strings.ToUpper(first.Identity.Login)}
+	second.Authorization = rebindAuthorization(second.Authorization, second.Identity, "remove", "offline-approval-remove-two")
+	second.ResetAuthorization = rebindAuthorization(second.ResetAuthorization, second.Identity, "restore", "offline-approval-restore-two")
+	scenario.Targets = append(scenario.Targets, second)
+
+	if _, err := RunOffline(context.Background(), manifest); err == nil || !strings.Contains(err.Error(), "repeats target login") {
+		t.Fatalf("RunOffline error = %v, want duplicate target login", err)
+	}
+}
+
 func TestTargetedMembershipReadErrorsDoNotEstablishEligibilityOrAbsence(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

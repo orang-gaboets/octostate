@@ -262,8 +262,9 @@ func validateScenario(scenario Scenario, caseIDs map[string]struct{}, cohorts ma
 		return fmt.Errorf("offline manifest case %q has no pinned target identities", scenario.ID)
 	}
 	targetIDs := make(map[int64]struct{}, len(scenario.Targets))
+	targetLogins := make(map[string]struct{}, len(scenario.Targets))
 	for _, target := range scenario.Targets {
-		if err := validateTarget(scenario.ID, target, targetIDs, authorizationIDs); err != nil {
+		if err := validateTarget(scenario.ID, target, targetIDs, targetLogins, authorizationIDs); err != nil {
 			return err
 		}
 		if previous, exists := fixtureUserIDs[target.Identity.ID]; exists {
@@ -308,14 +309,19 @@ func validateMemberIdentities(scenario Scenario) error {
 	return nil
 }
 
-func validateTarget(caseID string, target TargetCase, targetIDs map[int64]struct{}, authorizationIDs map[string]struct{}) error {
+func validateTarget(caseID string, target TargetCase, targetIDs map[int64]struct{}, targetLogins, authorizationIDs map[string]struct{}) error {
 	if target.Identity.ID <= 0 || !validLogin(target.Identity.Login) {
 		return fmt.Errorf("offline manifest case %q has an invalid target identity", caseID)
 	}
 	if _, exists := targetIDs[target.Identity.ID]; exists {
 		return fmt.Errorf("offline manifest case %q repeats target ID %d", caseID, target.Identity.ID)
 	}
+	login := strings.ToLower(target.Identity.Login)
+	if _, exists := targetLogins[login]; exists {
+		return fmt.Errorf("offline manifest case %q repeats target login", caseID)
+	}
 	targetIDs[target.Identity.ID] = struct{}{}
+	targetLogins[login] = struct{}{}
 	for _, authorization := range []Authorization{target.Authorization, target.ResetAuthorization} {
 		if !validSyntheticTokenRef(authorization.CredentialRef) {
 			return fmt.Errorf("offline manifest case %q: authorization credential reference must be a non-secret synthetic identifier", caseID)
