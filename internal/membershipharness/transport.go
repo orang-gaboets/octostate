@@ -146,12 +146,7 @@ func (t *offlineTransport) delete(req *http.Request, index int, target TargetCas
 		t.targetPresent[target.Identity.ID] = false
 		delete(t.restoredMembership, target.Identity.ID)
 		if t.fault == faultControlChanged {
-			for i := range t.scenario.Members {
-				if !isTarget(t.scenario, t.scenario.Members[i].UserID) {
-					t.scenario.Members[i].TeamRole = "member"
-					break
-				}
-			}
+			t.changeControlRole()
 		}
 	}
 	response := responseFor(req, status)
@@ -197,12 +192,7 @@ func (t *offlineTransport) restore(index int, target TargetCase, req *http.Reque
 		return responseFor(req, http.StatusForbidden), nil
 	}
 	if t.fault == faultControlChangedOnReset || t.fault == faultControlChangedNoCommit {
-		for i := range t.scenario.Members {
-			if !isTarget(t.scenario, t.scenario.Members[i].UserID) {
-				t.scenario.Members[i].TeamRole = "member"
-				break
-			}
-		}
+		t.changeControlRole()
 	}
 	restoreCommits := true
 	switch t.fault {
@@ -253,6 +243,21 @@ func (t *offlineTransport) restoreRequestCount() int {
 		}
 	}
 	return count
+}
+
+func (t *offlineTransport) changeControlRole() {
+	for i := range t.scenario.Members {
+		member := &t.scenario.Members[i]
+		if isTarget(t.scenario, member.UserID) {
+			continue
+		}
+		if member.TeamRole == "member" {
+			member.TeamRole = "maintainer"
+		} else {
+			member.TeamRole = "member"
+		}
+		return
+	}
 }
 
 func (t *offlineTransport) controlsUnchanged() bool {

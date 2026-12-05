@@ -840,8 +840,9 @@ func TestControlMembershipIsRequiredForMutationAndVerifiedAfterward(t *testing.T
 		}
 	})
 
-	t.Run("control changes during removal", func(t *testing.T) {
+	t.Run("member control changes during removal", func(t *testing.T) {
 		manifest := validManifest()
+		manifest.Cases[0].Members[1].TeamRole = "member"
 		manifest.Cases[0].fault = faultControlChanged
 		report, err := RunOffline(context.Background(), manifest)
 		if err != nil {
@@ -884,7 +885,7 @@ func TestResetFailuresAreReportedWithoutRetry(t *testing.T) {
 		{name: "403", fault: faultRestoreHTTP403, wantStatus: StatusFailed, wantReason: "restore_offline_http_403", wantReset: TargetFailed},
 		{name: "timeout before commit", fault: faultRestoreTimeoutBefore, wantStatus: StatusUncertain, wantReason: "restore_outcome_uncertain", wantReset: TargetUncertain},
 		{name: "timeout after commit", fault: faultRestoreTimeoutAfter, wantStatus: StatusUncertain, wantReason: "restore_outcome_uncertain", wantReset: TargetUncertain},
-		{name: "control changes during reset", fault: faultControlChangedOnReset, wantStatus: StatusUncertain, wantReason: "control_state_changed", wantReset: TargetCompleted},
+		{name: "member control changes during reset", fault: faultControlChangedOnReset, wantStatus: StatusUncertain, wantReason: "control_state_changed", wantReset: TargetCompleted},
 		{name: "success response without restored state", fault: faultRestoreSuccessNoCommit, wantStatus: StatusUncertain, wantReason: "restore_state_unverified", wantReset: TargetUncertain},
 		{name: "login reassigned before reset", fault: faultLoginReassigned, wantStatus: StatusUncertain, wantReason: "restore_identity_unverified", wantReset: TargetUncertain},
 		{name: "identity returns wrong numeric ID", fault: faultIdentityWrongID, wantStatus: StatusUncertain, wantReason: "restore_identity_unverified", wantReset: TargetUncertain},
@@ -894,6 +895,9 @@ func TestResetFailuresAreReportedWithoutRetry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			manifest := validManifest()
 			manifest.Cases[0].fault = tc.fault
+			if tc.fault == faultControlChangedOnReset {
+				manifest.Cases[0].Members[1].TeamRole = "member"
+			}
 			report, err := RunOffline(context.Background(), manifest)
 			if err != nil {
 				t.Fatalf("RunOffline returned error: %v", err)
