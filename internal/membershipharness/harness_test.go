@@ -457,6 +457,8 @@ func TestUnknownMembershipStateAndOrganizationRoleAreUnresolved(t *testing.T) {
 		{"unknown team state", func(m *MembershipEvidence) { m.TeamState = "mystery" }},
 		{"missing organization role", func(m *MembershipEvidence) { m.OrganizationRole = "" }},
 		{"unknown organization role", func(m *MembershipEvidence) { m.OrganizationRole = "maintainer" }},
+		{"missing team role", func(m *MembershipEvidence) { m.TeamRole = "" }},
+		{"unknown team role", func(m *MembershipEvidence) { m.TeamRole = "admin" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			manifest := validManifest()
