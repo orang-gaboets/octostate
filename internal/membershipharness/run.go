@@ -410,7 +410,7 @@ func validateCredential(scenario Scenario, target TargetCase, now time.Time) str
 	}
 	switch scenario.Cohort {
 	case CohortAppAll, CohortAppSelected:
-		if reason := validateAppCredential(scenario, deadline); reason != "" {
+		if reason := validateAppCredential(scenario, deadline, now); reason != "" {
 			return reason
 		}
 	case CohortClassicPAT:
@@ -426,7 +426,7 @@ func validateCredential(scenario Scenario, target TargetCase, now time.Time) str
 	return ""
 }
 
-func validateAppCredential(scenario Scenario, deadline time.Time) string {
+func validateAppCredential(scenario Scenario, deadline, evaluationTime time.Time) string {
 	app := scenario.Credential.App
 	if scenario.Credential.Kind != CredentialKindApp || app == nil || scenario.Credential.PAT != nil {
 		return "app_credential_evidence_missing"
@@ -448,6 +448,9 @@ func validateAppCredential(scenario Scenario, deadline time.Time) string {
 		len(app.RepositoryIDs) == 0 || !positiveUniqueIDs(app.RepositoryIDs) || !sameIDs(app.RepositoryIDs, app.PinnedRepositoryIDs) ||
 		len(app.ExcludedRepositoryIDs) == 0 || !positiveUniqueIDs(app.ExcludedRepositoryIDs) || intersects(app.RepositoryIDs, app.ExcludedRepositoryIDs)) {
 		return "app_selected_repository_selection_mismatch"
+	}
+	if app.ExpiresAt.After(evaluationTime.Add(time.Hour)) {
+		return "app_token_lifetime_exceeds_maximum"
 	}
 	if !app.ExpiresAt.After(deadline.Add(expiryWindow)) {
 		return "app_token_expiry_runway_insufficient"

@@ -91,7 +91,7 @@ func validScenario(now time.Time, cohort CredentialCohort) Scenario {
 			InstallationID: installationID, PinnedInstallationID: installationID,
 			AccountID: org.ID, AccountType: "Organization", Suspended: boolPointer(false),
 			RepositorySelection: "all", Permissions: map[string]string{"members": "write"},
-			ExpiresAt: now.Add(2 * time.Hour), TokenRef: tokenRef, ExecutionTokenRef: tokenRef,
+			ExpiresAt: now.Add(55 * time.Minute), TokenRef: tokenRef, ExecutionTokenRef: tokenRef,
 		}
 	case CohortAppSelected:
 		appID, installationID = 408000302, 408000312
@@ -104,7 +104,7 @@ func validScenario(now time.Time, cohort CredentialCohort) Scenario {
 			PinnedRepositoryIDs:   []int64{408000401},
 			ExcludedRepositoryIDs: []int64{408000402},
 			Permissions:           map[string]string{"members": "write", "metadata": "read"},
-			ExpiresAt:             now.Add(2 * time.Hour), TokenRef: tokenRef, ExecutionTokenRef: tokenRef,
+			ExpiresAt:             now.Add(55 * time.Minute), TokenRef: tokenRef, ExecutionTokenRef: tokenRef,
 		}
 	case CohortClassicPAT:
 		credential.Kind = CredentialKindPAT
@@ -140,7 +140,7 @@ func validScenario(now time.Time, cohort CredentialCohort) Scenario {
 		Operation:      "remove",
 		Effect:         "remove only the pinned direct membership",
 		WindowStart:    now.Add(-time.Minute),
-		WindowEnd:      now.Add(time.Hour),
+		WindowEnd:      now.Add(20 * time.Minute),
 		ResetPlan:      "verify target and retained control, then restore the pinned target",
 	}
 	reset := auth
@@ -327,7 +327,8 @@ func TestOfflineEligibilityRejectsCredentialEvidenceOutsideApprovedCeilings(t *t
 		{name: "selected installation has no excluded repo", cohort: CohortAppSelected, mutate: func(s *Scenario) { s.Credential.App.ExcludedRepositoryIDs = nil }},
 		{name: "selected installation includes excluded repo", cohort: CohortAppSelected, mutate: func(s *Scenario) { s.Credential.App.ExcludedRepositoryIDs = []int64{408000401} }},
 		{name: "expired IAT", cohort: CohortAppAll, mutate: func(s *Scenario) { s.Credential.App.ExpiresAt = testTime().Add(-time.Second) }},
-		{name: "IAT does not cover authorization window", cohort: CohortAppAll, mutate: func(s *Scenario) { s.Credential.App.ExpiresAt = testTime().Add(30 * time.Minute) }},
+		{name: "IAT does not cover authorization window", cohort: CohortAppAll, mutate: func(s *Scenario) { s.Credential.App.ExpiresAt = testTime().Add(20 * time.Minute) }},
+		{name: "IAT expiry exceeds maximum lifetime", cohort: CohortAppAll, mutate: func(s *Scenario) { s.Credential.App.ExpiresAt = testTime().Add(time.Hour + time.Nanosecond) }},
 		{name: "IAT lacks safety runway", cohort: CohortAppAll, mutate: func(s *Scenario) {
 			s.Credential.App.ExpiresAt = s.Targets[0].Authorization.WindowEnd.Add(30 * time.Second)
 		}},
@@ -376,6 +377,20 @@ func TestOfflineEligibilityRejectsCredentialEvidenceOutsideApprovedCeilings(t *t
 				t.Fatalf("result = %#v, want ineligible with zero DELETEs", result)
 			}
 		})
+	}
+}
+
+func TestAppTokenExpiryAtMaximumLifetimeIsAccepted(t *testing.T) {
+	m := validManifest()
+	s := scenarioByCohort(t, &m, CohortAppAll)
+	s.Credential.App.ExpiresAt = m.EvaluationTime.Add(time.Hour)
+	got, err := RunOffline(context.Background(), m)
+	if err != nil {
+		t.Fatalf("RunOffline returned error: %v", err)
+	}
+	result := caseResult(t, got, string(CohortAppAll))
+	if result.Status != StatusSimulatedPass {
+		t.Fatalf("result = %#v, want simulated pass at the one-hour expiry boundary", result)
 	}
 }
 
