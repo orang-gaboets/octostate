@@ -76,13 +76,15 @@ func preflightScenario(manifest Manifest, scenario Scenario) (CaseResult, []Targ
 	targets := append([]TargetCase(nil), scenario.Targets...)
 	sort.Slice(targets, func(i, j int) bool { return targets[i].Identity.ID < targets[j].Identity.ID })
 	result.Targets = make([]TargetResult, len(targets))
-	decisions := make([]CaseStatus, len(targets))
-	allAbsent := true
 	for i, target := range targets {
 		result.Targets[i] = TargetResult{
 			UserID: target.Identity.ID,
 			Status: TargetUnattempted, ResetStatus: TargetUnattempted,
 		}
+	}
+	decisions := make([]CaseStatus, len(targets))
+	allAbsent := true
+	for i, target := range targets {
 		status, reason := preflightTarget(manifest, scenario, target)
 		decisions[i] = status
 		if status == StatusIneligible || status == StatusUnresolved {
@@ -139,7 +141,6 @@ func executeDeletes(ctx context.Context, client *http.Client, scenario Scenario,
 			result.Status = StatusUncertain
 			result.Reason = "mutation_outcome_uncertain"
 			result.Targets[i].Status = TargetUncertain
-			markUnattempted(result.Targets, i+1)
 			result.TargetRemoved = len(removed) > 0 || !transport.targetPresent[target.Identity.ID]
 			result.ControlsUnchanged = transport.controlsUnchanged()
 			return removed, false
@@ -150,7 +151,6 @@ func executeDeletes(ctx context.Context, client *http.Client, scenario Scenario,
 			result.Reason = mutationErrorCode(response)
 			result.Status = statusForMutationResponse(response)
 			result.Targets[i].Status = targetStatusFor(result.Status)
-			markUnattempted(result.Targets, i+1)
 			result.TargetRemoved = len(removed) > 0
 			result.ControlsUnchanged = transport.controlsUnchanged()
 			return removed, false
@@ -582,12 +582,6 @@ func findMembership(members []MembershipEvidence, identity TargetIdentity) *Memb
 		}
 	}
 	return nil
-}
-
-func markUnattempted(targets []TargetResult, start int) {
-	for i := start; i < len(targets); i++ {
-		targets[i].Status = TargetUnattempted
-	}
 }
 
 func statusForMutationResponse(response *http.Response) CaseStatus {

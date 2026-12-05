@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -731,36 +732,7 @@ func TestMutationFailuresStopWithoutRetryFallbackOrAutomaticRestore(t *testing.T
 func TestPreflightValidatesWholeBatchBeforeFirstMutationAndStopsAtFirstUncertainWrite(t *testing.T) {
 	m := validManifest()
 	s := &m.Cases[0]
-	second := s.Targets[0]
-	second.Identity = TargetIdentity{ID: 408000251, Login: "offline-member-two"}
-	second.Authorization = rebindAuthorization(second.Authorization, second.Identity, "remove", "offline-approval-remove-two")
-	second.ResetAuthorization = rebindAuthorization(second.ResetAuthorization, second.Identity, "restore", "offline-approval-restore-two")
-	second.TargetedMembership = &MembershipEvidence{
-		UserID: second.Identity.ID, Login: second.Identity.Login,
-		OrganizationState: "active", OrganizationRole: "member", TeamState: "active", TeamRole: "member", Inherited: boolPointer(false),
-	}
-	second.Revalidation = &RevalidationEvidence{
-		OrganizationID: s.Organization.ID, TeamID: s.Team.ID,
-		ParentID: observedParentID{id: s.Team.ParentID, present: true}, Children: append([]int64(nil), s.Team.Children...),
-		ChildrenComplete: s.Team.ChildrenComplete, Membership: *second.TargetedMembership,
-	}
-	s.Targets = append(s.Targets, second)
-	s.Members = append(s.Members, *second.TargetedMembership)
-	third := second
-	third.Identity = TargetIdentity{ID: 408000252, Login: "offline-member-three"}
-	third.Authorization = rebindAuthorization(third.Authorization, third.Identity, "remove", "offline-approval-remove-three")
-	third.ResetAuthorization = rebindAuthorization(third.ResetAuthorization, third.Identity, "restore", "offline-approval-restore-three")
-	third.TargetedMembership = &MembershipEvidence{
-		UserID: third.Identity.ID, Login: third.Identity.Login,
-		OrganizationState: "active", OrganizationRole: "member", TeamState: "active", TeamRole: "member", Inherited: boolPointer(false),
-	}
-	third.Revalidation = &RevalidationEvidence{
-		OrganizationID: s.Organization.ID, TeamID: s.Team.ID,
-		ParentID: observedParentID{id: s.Team.ParentID, present: true}, Children: append([]int64(nil), s.Team.Children...),
-		ChildrenComplete: s.Team.ChildrenComplete, Membership: *third.TargetedMembership,
-	}
-	s.Targets = append(s.Targets, third)
-	s.Members = append(s.Members, *third.TargetedMembership)
+	addTwoExtraTargets(t, s)
 
 	s.Targets[1].TargetedMembership.TeamRole = "maintainer"
 	got, err := RunOffline(context.Background(), m)
@@ -768,8 +740,13 @@ func TestPreflightValidatesWholeBatchBeforeFirstMutationAndStopsAtFirstUncertain
 		t.Fatalf("RunOffline returned error: %v", err)
 	}
 	result := caseResult(t, got, string(CohortAppAll))
-	if result.DeleteRequests != 0 {
-		t.Fatalf("DELETE count = %d, want 0 until every action passes preflight", result.DeleteRequests)
+	if result.Status != StatusUnresolved || result.DeleteRequests != 0 || result.RestoreRequests != 0 || len(result.Targets) != 3 {
+		t.Fatalf("preflight result = %#v, want unresolved with three targets and no writes", result)
+	}
+	for i, target := range result.Targets {
+		if target.UserID != s.Targets[i].Identity.ID || target.Status != TargetUnattempted || target.ResetStatus != TargetUnattempted {
+			t.Errorf("target %d = %#v, want user %d with unattempted removal and reset", i, target, s.Targets[i].Identity.ID)
+		}
 	}
 
 	s.Targets[1].TargetedMembership.TeamRole = "member"
@@ -784,6 +761,41 @@ func TestPreflightValidatesWholeBatchBeforeFirstMutationAndStopsAtFirstUncertain
 	}
 	if result.Targets[0].Status != TargetCompleted || result.Targets[1].Status != TargetFailed || result.Targets[2].Status != TargetUnattempted {
 		t.Fatalf("target outcomes = %#v, want completed, failed, then unattempted", result.Targets)
+	}
+}
+
+func TestDeleteFailurePreservesLaterVerifiedAbsence(t *testing.T) {
+	for _, tc := range []struct {
+		fault       fault
+		status      CaseStatus
+		firstTarget TargetStatus
+	}{
+		{faultHTTP403, StatusFailed, TargetFailed},
+		{faultTimeoutBeforeCommit, StatusUncertain, TargetUncertain},
+	} {
+		t.Run(string(tc.fault), func(t *testing.T) {
+			m := validManifest()
+			s := &m.Cases[0]
+			addTwoExtraTargets(t, s)
+			last := &s.Targets[2]
+			last.TargetedStatus = http.StatusNotFound
+			last.TargetedMembership = nil
+			s.Members = slices.DeleteFunc(s.Members, func(member MembershipEvidence) bool { return member.UserID == last.Identity.ID })
+			s.fault = tc.fault
+			report, err := RunOffline(context.Background(), m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := caseResult(t, report, string(CohortAppAll))
+			if result.Status != tc.status || result.DeleteRequests != 1 || result.RestoreRequests != 0 {
+				t.Fatalf("case status %s, DELETEs %d, restores %d", result.Status, result.DeleteRequests, result.RestoreRequests)
+			}
+			for i, want := range []TargetStatus{tc.firstTarget, TargetUnattempted, TargetSatisfiedAbsent} {
+				if result.Targets[i].Status != want || result.Targets[i].ResetStatus != TargetUnattempted {
+					t.Errorf("target %d = %#v, want %s and unattempted reset", i, result.Targets[i], want)
+				}
+			}
+		})
 	}
 }
 
