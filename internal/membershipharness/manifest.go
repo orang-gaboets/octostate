@@ -164,10 +164,10 @@ func validateScenario(scenario Scenario, caseIDs map[string]struct{}, cohorts ma
 	}
 	caseIDs[scenario.ID] = struct{}{}
 	if scenario.Cohort != CohortAppAll && scenario.Cohort != CohortAppSelected && scenario.Cohort != CohortClassicPAT {
-		return fmt.Errorf("offline manifest case %q has unsupported credential cohort", scenario.ID)
+		return errors.New("offline manifest has unsupported credential cohort")
 	}
 	if scenario.ID != string(scenario.Cohort) {
-		return fmt.Errorf("offline manifest case ID %q must match credential cohort %q", scenario.ID, scenario.Cohort)
+		return fmt.Errorf("offline manifest case ID must match credential cohort %q", scenario.Cohort)
 	}
 	if _, exists := cohorts[scenario.Cohort]; exists {
 		return fmt.Errorf("offline manifest repeats credential cohort %q", scenario.Cohort)

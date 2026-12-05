@@ -195,15 +195,29 @@ func TestRunOfflineCompletesEachCredentialCohortAndRedactsSyntheticCredentials(t
 	}
 }
 
-func TestDecodeManifestRejectsTokenLikeCaseID(t *testing.T) {
-	manifest := validManifest()
-	manifest.Cases[0].ID = "ghp_123456789012345678901234567890123456"
-	data, err := json.Marshal(manifest)
-	if err != nil {
-		t.Fatalf("marshal fixture: %v", err)
-	}
-	if _, err := DecodeManifest(strings.NewReader(string(data))); err == nil {
-		t.Fatal("DecodeManifest accepted token-like case ID")
+func TestDecodeManifestRejectsTokenLikeCaseIDWithoutDisclosure(t *testing.T) {
+	const tokenLikeID = "ghp_123456789012345678901234567890123456"
+	for _, tc := range []struct {
+		name   string
+		cohort CredentialCohort
+	}{
+		{name: "valid cohort mismatch", cohort: CohortAppAll},
+		{name: "unsupported cohort", cohort: CredentialCohort("unsupported")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := validManifest()
+			manifest.Cases[0].ID = tokenLikeID
+			manifest.Cases[0].Cohort = tc.cohort
+			data, err := json.Marshal(manifest)
+			if err != nil {
+				t.Fatalf("marshal fixture: %v", err)
+			}
+			if _, err := DecodeManifest(strings.NewReader(string(data))); err == nil {
+				t.Fatal("DecodeManifest accepted token-like case ID")
+			} else if strings.Contains(err.Error(), tokenLikeID) {
+				t.Errorf("DecodeManifest error disclosed case ID %q: %v", tokenLikeID, err)
+			}
+		})
 	}
 }
 
