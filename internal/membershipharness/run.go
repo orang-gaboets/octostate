@@ -1,6 +1,7 @@
 package membershipharness
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -256,11 +257,16 @@ func executeRestores(ctx context.Context, client *http.Client, scenario Scenario
 
 func decodeSingleJSON(body io.Reader, value any) bool {
 	decoder := json.NewDecoder(body)
-	if err := decoder.Decode(value); err != nil {
+	var data json.RawMessage
+	if err := decoder.Decode(&data); err != nil {
 		return false
 	}
-	_, err := decoder.Token()
-	return err == io.EOF
+	if _, err := decoder.Token(); err != io.EOF {
+		return false
+	}
+	keys := json.NewDecoder(bytes.NewReader(data))
+	keys.UseNumber()
+	return checkUniqueFields(keys) == nil && json.Unmarshal(data, value) == nil
 }
 
 func failReset(result *CaseResult, targets []TargetCase, removed []int, position, current int, transport *offlineTransport, reason string, status TargetStatus) bool {

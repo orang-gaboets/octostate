@@ -1031,18 +1031,23 @@ func TestPartialResetReportsCompletedFailedAndUnattemptedTargets(t *testing.T) {
 	}
 }
 
-func TestRestoreStopsOnTrailingJSON(t *testing.T) {
+func TestRestoreStopsOnMalformedJSON(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		method      string
+		firstField  string
 		suffix      string
 		wantReason  string
 		wantMethods []string
 	}{
-		{"identity with garbage", http.MethodGet, " malformed", "restore_identity_unverified", []string{http.MethodGet}},
-		{"identity with another value", http.MethodGet, " {}", "restore_identity_unverified", []string{http.MethodGet}},
-		{"restore with garbage", http.MethodPut, " malformed", "restore_state_unverified", []string{http.MethodGet, http.MethodPut}},
-		{"restore with another value", http.MethodPut, " {}", "restore_state_unverified", []string{http.MethodGet, http.MethodPut}},
+		{"identity with garbage", http.MethodGet, "", " malformed", "restore_identity_unverified", []string{http.MethodGet}},
+		{"identity with another value", http.MethodGet, "", " {}", "restore_identity_unverified", []string{http.MethodGet}},
+		{"identity with repeated ID", http.MethodGet, `"id":0,`, "", "restore_identity_unverified", []string{http.MethodGet}},
+		{"identity with repeated login", http.MethodGet, `"Login":"offline-unexpected",`, "", "restore_identity_unverified", []string{http.MethodGet}},
+		{"restore with garbage", http.MethodPut, "", " malformed", "restore_state_unverified", []string{http.MethodGet, http.MethodPut}},
+		{"restore with another value", http.MethodPut, "", " {}", "restore_state_unverified", []string{http.MethodGet, http.MethodPut}},
+		{"restore with repeated state", http.MethodPut, `"state":"pending",`, "", "restore_state_unverified", []string{http.MethodGet, http.MethodPut}},
+		{"restore with repeated role", http.MethodPut, `"Role":"maintainer",`, "", "restore_state_unverified", []string{http.MethodGet, http.MethodPut}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			scenario := validManifest().Cases[0]
@@ -1054,10 +1059,13 @@ func TestRestoreStopsOnTrailingJSON(t *testing.T) {
 			client, err := newOfflineHTTPClient(roundTripperFunc(func(req *http.Request) (*http.Response, error) {
 				response, err := transport.RoundTrip(req)
 				if err == nil && req.Method == tc.method {
-					response.Body = struct {
-						io.Reader
-						io.Closer
-					}{io.MultiReader(response.Body, strings.NewReader(tc.suffix)), response.Body}
+					data, readErr := io.ReadAll(response.Body)
+					_ = response.Body.Close()
+					if readErr != nil {
+						return nil, readErr
+					}
+					body := strings.Replace(string(data), "{", "{"+tc.firstField, 1)
+					response.Body = io.NopCloser(strings.NewReader(body + tc.suffix))
 				}
 				return response, err
 			}))
