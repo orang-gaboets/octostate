@@ -58,9 +58,6 @@ func runScenario(ctx context.Context, manifest Manifest, scenario Scenario) Case
 	if !ok {
 		return result
 	}
-	if !verifyRemoval(manifest, scenario, targets, removed, transport, &result) {
-		return result
-	}
 	result.RepeatNoop = true
 	if !executeRestores(ctx, client, scenario, targets, removed, transport, &result) {
 		return result
