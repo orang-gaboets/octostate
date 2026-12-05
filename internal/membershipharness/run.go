@@ -298,8 +298,8 @@ func preflightTarget(manifest Manifest, scenario Scenario, target TargetCase) (C
 	if status, reason := validateOrganizationAndTeam(manifest, scenario); reason != "" {
 		return status, reason
 	}
-	if reason := validateCredential(scenario, target, manifest.EvaluationTime); reason != "" {
-		return StatusIneligible, reason
+	if status, reason := validateCredential(scenario, target, manifest.EvaluationTime); reason != "" {
+		return status, reason
 	}
 	if status, reason := validatePATActorMembership(scenario); reason != "" {
 		return status, reason
@@ -485,34 +485,37 @@ func knownTeamRole(role string) bool {
 	return role == "member" || role == "maintainer"
 }
 
-func validateCredential(scenario Scenario, target TargetCase, now time.Time) string {
+func validateCredential(scenario Scenario, target TargetCase, now time.Time) (CaseStatus, string) {
 	deadline := target.Authorization.WindowEnd
 	if target.ResetAuthorization.WindowEnd.After(deadline) {
 		deadline = target.ResetAuthorization.WindowEnd
 	}
+	var reason string
 	switch scenario.Cohort {
 	case CohortAppAll, CohortAppSelected:
-		if reason := validateAppCredential(scenario, deadline, now); reason != "" {
-			return reason
+		if scenario.Credential.App == nil {
+			return StatusUnresolved, "app_credential_evidence_missing"
 		}
+		reason = validateAppCredential(scenario, deadline, now)
 	case CohortClassicPAT:
-		if reason := validatePATCredential(scenario, deadline); reason != "" {
-			return reason
+		if scenario.Credential.PAT == nil {
+			return StatusUnresolved, "pat_credential_evidence_missing"
 		}
+		reason = validatePATCredential(scenario, deadline)
 	default:
-		return "credential_cohort_unsupported"
+		return StatusIneligible, "credential_cohort_unsupported"
+	}
+	if reason != "" {
+		return StatusIneligible, reason
 	}
 	if now.Before(target.Authorization.WindowStart) || !now.Before(target.Authorization.WindowEnd) {
-		return "authorization_window_inactive"
+		return StatusIneligible, "authorization_window_inactive"
 	}
-	return ""
+	return statusEligible, ""
 }
 
 func validateAppCredential(scenario Scenario, deadline, evaluationTime time.Time) string {
 	app := scenario.Credential.App
-	if scenario.Credential.Kind != CredentialKindApp || app == nil || scenario.Credential.PAT != nil {
-		return "app_credential_evidence_missing"
-	}
 	if app.AppID <= 0 || app.AppID != app.PinnedAppID || app.InstallationID <= 0 || app.InstallationID != app.PinnedInstallationID || app.AccountID != scenario.Organization.ID || app.AccountType != "Organization" || app.Suspended == nil || *app.Suspended {
 		return "app_installation_identity_invalid"
 	}
@@ -558,9 +561,6 @@ func validateAppPermissions(permissions map[string]string, cohort CredentialCoho
 
 func validatePATCredential(scenario Scenario, deadline time.Time) string {
 	pat := scenario.Credential.PAT
-	if scenario.Credential.Kind != CredentialKindPAT || pat == nil || scenario.Credential.App != nil {
-		return "pat_credential_evidence_missing"
-	}
 	if pat.ActorID <= 0 || pat.ActorID != pat.PinnedActorID || pat.OrganizationID != scenario.Organization.ID {
 		return "pat_actor_identity_invalid"
 	}

@@ -285,6 +285,18 @@ func TestRunOfflineRejectsInvalidManifestBeforeRunningCases(t *testing.T) {
 		{name: "PAT actor overlaps fixture identity", mutate: func(m *Manifest) { m.Cases[2].Credential.PAT.ActorID = m.Cases[0].Targets[0].Identity.ID }},
 		{name: "PAT actor is target", mutate: func(m *Manifest) { m.Cases[2].Credential.PAT.ActorID = m.Cases[2].Targets[0].Identity.ID }},
 		{name: "credential reference is not synthetic", mutate: func(m *Manifest) { m.Cases[0].Credential.App.TokenRef = "synthetic-bearer value" }},
+		{name: "credential evidence lacks its kind", mutate: func(m *Manifest) { m.Cases[2].Credential.Kind = "" }},
+		{name: "credential has wrong kind and missing evidence", mutate: func(m *Manifest) {
+			m.Cases[2].Credential = CredentialEvidence{Kind: CredentialKindApp}
+		}},
+		{name: "credential has evidence from another cohort", mutate: func(m *Manifest) {
+			m.Cases[2].Credential.PAT = nil
+			m.Cases[2].Credential.App = m.Cases[0].Credential.App
+		}},
+		{name: "authorization reference invalid with missing evidence", mutate: func(m *Manifest) {
+			m.Cases[2].Credential.PAT = nil
+			m.Cases[2].Targets[0].Authorization.CredentialRef = "synthetic-bearer value"
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := validManifest()

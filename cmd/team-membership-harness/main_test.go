@@ -73,6 +73,71 @@ func runModifiedFixture(t *testing.T, modify func(string) string) (int, string, 
 	return code, stdout.String(), stderr.String()
 }
 
+func TestRunReportsMissingCredentialEvidencePerCohort(t *testing.T) {
+	cohorts := []membershipharness.CredentialCohort{
+		membershipharness.CohortAppAll, membershipharness.CohortAppSelected, membershipharness.CohortClassicPAT,
+	}
+	for _, tc := range []struct {
+		name       string
+		caseIndex  int
+		credential json.RawMessage
+		reason     string
+	}{
+		{"missing PAT evidence", 2, json.RawMessage(`{"kind":"classic-pat"}`), "pat_credential_evidence_missing"},
+		{"missing App evidence", 1, json.RawMessage(`{"kind":"github-app"}`), "app_credential_evidence_missing"},
+		{"omitted credential object", 0, nil, "app_credential_evidence_missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, stdout, stderr := runModifiedFixture(t, func(fixture string) string {
+				var manifest struct {
+					membershipharness.Manifest
+					Cases []map[string]json.RawMessage `json:"cases"`
+				}
+				if err := json.Unmarshal([]byte(fixture), &manifest); err != nil {
+					t.Fatal(err)
+				}
+				if tc.credential == nil {
+					delete(manifest.Cases[tc.caseIndex], "credential")
+				} else {
+					manifest.Cases[tc.caseIndex]["credential"] = tc.credential
+				}
+				data, err := json.Marshal(manifest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(data)
+			})
+			if code != 1 || stderr != "" {
+				t.Fatalf("exit = %d, stderr = %q, want exit 1 with empty stderr", code, stderr)
+			}
+			for _, value := range []string{"synthetic-app-", "synthetic-classic-pat-", "write:org", "offline-approval-"} {
+				if strings.Contains(stdout, value) {
+					t.Error("stdout contains credential or approval evidence")
+				}
+			}
+			var report membershipharness.Report
+			if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+				t.Fatal(err)
+			}
+			if len(report.Cases) != len(cohorts) {
+				t.Fatalf("report case count = %d, want %d", len(report.Cases), len(cohorts))
+			}
+			for i, result := range report.Cases {
+				if result.Cohort != cohorts[i] || result.ID != string(cohorts[i]) {
+					t.Errorf("report case %d identity = %q/%q, want %q", i, result.Cohort, result.ID, cohorts[i])
+				}
+				if i == tc.caseIndex {
+					if result.Status != membershipharness.StatusUnresolved || result.Reason != tc.reason || result.DeleteRequests != 0 || result.RestoreRequests != 0 {
+						t.Errorf("case with missing evidence = %#v, want unresolved (%s) with zero writes", result, tc.reason)
+					}
+				} else if result.Status != membershipharness.StatusSimulatedPass || result.DeleteRequests != 1 || result.RestoreRequests != 1 {
+					t.Errorf("independent case = %#v, want simulated pass with one removal and restore", result)
+				}
+			}
+		})
+	}
+}
+
 func TestRunRedactsInvalidManifestDiagnostics(t *testing.T) {
 	const sentinel = "offline-private-sentinel"
 	for _, tc := range []struct {

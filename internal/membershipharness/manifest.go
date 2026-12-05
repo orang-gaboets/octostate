@@ -116,7 +116,7 @@ func LoadManifest(path string) (Manifest, error) {
 	return DecodeManifest(f)
 }
 
-// Validate checks that the manifest is a complete, safe offline fixture.
+// Validate checks manifest integrity and the safety of supplied fixture references.
 func (m Manifest) Validate() error {
 	if m.SchemaVersion != ManifestSchemaVersion {
 		return fmt.Errorf("unsupported offline manifest schema version %d", m.SchemaVersion)
@@ -338,25 +338,36 @@ func validateTarget(caseID string, target TargetCase, targetIDs map[int64]struct
 }
 
 func validateSyntheticCredential(s Scenario) error {
+	credential := s.Credential
+	if credential == (CredentialEvidence{}) {
+		// An omitted credential object decodes to the zero value.
+		return nil
+	}
 	switch s.Cohort {
 	case CohortAppAll, CohortAppSelected:
-		if s.Credential.Kind != CredentialKindApp || s.Credential.App == nil || s.Credential.PAT != nil {
+		if credential.Kind != CredentialKindApp || credential.PAT != nil {
 			return errors.New("app cohort must contain only synthetic App evidence")
 		}
-		if !validSyntheticTokenRef(s.Credential.App.TokenRef) {
+		if credential.App == nil {
+			return nil
+		}
+		if !validSyntheticTokenRef(credential.App.TokenRef) {
 			return errors.New("app token reference must be a non-secret synthetic identifier")
 		}
-		if !validSyntheticTokenRef(s.Credential.App.ExecutionTokenRef) {
+		if !validSyntheticTokenRef(credential.App.ExecutionTokenRef) {
 			return errors.New("app execution token reference must be a non-secret synthetic identifier")
 		}
 	case CohortClassicPAT:
-		if s.Credential.Kind != CredentialKindPAT || s.Credential.PAT == nil || s.Credential.App != nil {
+		if credential.Kind != CredentialKindPAT || credential.App != nil {
 			return errors.New("classic PAT cohort must contain only synthetic PAT evidence")
 		}
-		if !validSyntheticTokenRef(s.Credential.PAT.TokenRef) {
+		if credential.PAT == nil {
+			return nil
+		}
+		if !validSyntheticTokenRef(credential.PAT.TokenRef) {
 			return errors.New("PAT token reference must be a non-secret synthetic identifier")
 		}
-		if !validSyntheticTokenRef(s.Credential.PAT.ExecutionTokenRef) {
+		if !validSyntheticTokenRef(credential.PAT.ExecutionTokenRef) {
 			return errors.New("PAT execution token reference must be a non-secret synthetic identifier")
 		}
 	default:
