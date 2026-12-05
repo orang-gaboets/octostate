@@ -195,6 +195,18 @@ func TestRunOfflineCompletesEachCredentialCohortAndRedactsSyntheticCredentials(t
 	}
 }
 
+func TestDecodeManifestRejectsTokenLikeCaseID(t *testing.T) {
+	manifest := validManifest()
+	manifest.Cases[0].ID = "ghp_123456789012345678901234567890123456"
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatalf("marshal fixture: %v", err)
+	}
+	if _, err := DecodeManifest(strings.NewReader(string(data))); err == nil {
+		t.Fatal("DecodeManifest accepted token-like case ID")
+	}
+}
+
 func TestRunOfflineRejectsInvalidManifestBeforeRunningCases(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
