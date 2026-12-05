@@ -89,15 +89,14 @@ view remains unresolved. Removal and reset outcomes are recorded per target so
 a partial reset identifies completed, failed or uncertain, and unattempted
 targets.
 
-The manifest supplies already-decoded read evidence. This harness checks how
-the preflight classifies member pages, targeted reads, hierarchy, and
-revalidation fields, but it does not implement or exercise GitHub GET
-pagination, Link headers, raw read-response parsing, or live credential reads.
-The mutation transport simulates write responses only. These results are not
-evidence that a future live reader handles malformed pages, permission failures,
-or changed remote state correctly. A live path requires an independently
-reviewed read adapter and offline tests for its raw response and pagination
-behavior first.
+The manifest supplies already-decoded evidence for member lists, targeted
+membership reads, hierarchy, pagination, revalidation, and credentials. The
+harness does not implement readers for those GitHub responses or parse Link
+headers. The in-memory transport simulates write responses and the identity
+lookup before restore. The runner parses that synthetic identity response to
+verify the pinned user ID. A live path requires an independently reviewed read
+adapter and offline tests for raw responses and pagination, including
+malformed pages, permission failures, and changed remote state.
 
 The transport can simulate 403, SSO-required 403, generic 404, redirect, 422,
 429, an unexpected DELETE success status, and timeout before or after a
@@ -125,7 +124,9 @@ the following are reviewed and satisfied:
   revalidation, fail-stop handling, and explicit recovery for uncertain or
   partial outcomes.
 
-The offline fixture cannot satisfy these gates or authorize a live mutation.
+Offline simulation provides feasibility evidence only. It cannot clear these
+gates or authorize a live mutation. Issue #352 remains the go/no-go decision
+for eligibility and implementation. An offline pass grants no release approval.
 The live integration guidance remains separate in
 [the live integration sandbox guide](live-integration-sandbox.md); the
 user-facing removal command contract remains in
