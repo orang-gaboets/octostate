@@ -159,8 +159,9 @@ func validateCases(cases []Scenario) error {
 	authorizationIDs := make(map[string]struct{})
 	teamIDs := make(map[int64]string, len(cases))
 	fixtureUserIDs := make(map[int64]string)
+	fixtureUserLogins := make(map[string]string)
 	for _, scenario := range cases {
-		if err := validateScenario(scenario, caseIDs, cohorts, authorizationIDs, teamIDs, fixtureUserIDs); err != nil {
+		if err := validateScenario(scenario, caseIDs, cohorts, authorizationIDs, teamIDs, fixtureUserIDs, fixtureUserLogins); err != nil {
 			return err
 		}
 	}
@@ -185,14 +186,18 @@ func validateCohortPrincipalIDs(cases []Scenario, fixtureUserIDs map[int64]strin
 			if app == nil {
 				continue
 			}
-			if previous, exists := appIDs[app.AppID]; exists {
-				return fmt.Errorf("offline manifest cases %q and %q reuse an App ID", previous, scenario.ID)
+			if app.AppID > 0 {
+				if previous, exists := appIDs[app.AppID]; exists {
+					return fmt.Errorf("offline manifest cases %q and %q reuse an App ID", previous, scenario.ID)
+				}
+				appIDs[app.AppID] = scenario.ID
 			}
-			if previous, exists := installationIDs[app.InstallationID]; exists {
-				return fmt.Errorf("offline manifest cases %q and %q reuse an installation ID", previous, scenario.ID)
+			if app.InstallationID > 0 {
+				if previous, exists := installationIDs[app.InstallationID]; exists {
+					return fmt.Errorf("offline manifest cases %q and %q reuse an installation ID", previous, scenario.ID)
+				}
+				installationIDs[app.InstallationID] = scenario.ID
 			}
-			appIDs[app.AppID] = scenario.ID
-			installationIDs[app.InstallationID] = scenario.ID
 			credentialRef = app.TokenRef
 		case CohortClassicPAT:
 			pat := scenario.Credential.PAT
@@ -226,7 +231,7 @@ func targetIdentityByID(targets []TargetCase, id int64) (TargetIdentity, bool) {
 	return TargetIdentity{}, false
 }
 
-func validateScenario(scenario Scenario, caseIDs map[string]struct{}, cohorts map[CredentialCohort]struct{}, authorizationIDs map[string]struct{}, teamIDs, fixtureUserIDs map[int64]string) error {
+func validateScenario(scenario Scenario, caseIDs map[string]struct{}, cohorts map[CredentialCohort]struct{}, authorizationIDs map[string]struct{}, teamIDs, fixtureUserIDs map[int64]string, fixtureUserLogins map[string]string) error {
 	if strings.TrimSpace(scenario.ID) == "" {
 		return errors.New("offline manifest case ID is empty")
 	}
@@ -267,25 +272,34 @@ func validateScenario(scenario Scenario, caseIDs map[string]struct{}, cohorts ma
 		if err := validateTarget(scenario.ID, target, targetIDs, targetLogins, authorizationIDs); err != nil {
 			return err
 		}
-		if previous, exists := fixtureUserIDs[target.Identity.ID]; exists {
-			return fmt.Errorf("offline manifest cases %q and %q reuse a target or control user ID", previous, scenario.ID)
+		if err := recordFixtureUser(scenario.ID, target.Identity.ID, target.Identity.Login, fixtureUserIDs, fixtureUserLogins); err != nil {
+			return err
 		}
 	}
 	if err := validateMemberIdentities(scenario); err != nil {
 		return err
 	}
-	for _, target := range scenario.Targets {
-		fixtureUserIDs[target.Identity.ID] = scenario.ID
-	}
 	for _, member := range scenario.Members {
-		if previous, exists := fixtureUserIDs[member.UserID]; exists && previous != scenario.ID {
-			return fmt.Errorf("offline manifest cases %q and %q reuse a target or control user ID", previous, scenario.ID)
+		if err := recordFixtureUser(scenario.ID, member.UserID, member.Login, fixtureUserIDs, fixtureUserLogins); err != nil {
+			return err
 		}
-		fixtureUserIDs[member.UserID] = scenario.ID
 	}
 	if err := validateSyntheticCredential(scenario); err != nil {
 		return fmt.Errorf("offline manifest case %q: %w", scenario.ID, err)
 	}
+	return nil
+}
+
+func recordFixtureUser(caseID string, id int64, login string, ids map[int64]string, logins map[string]string) error {
+	if previous, exists := ids[id]; exists && previous != caseID {
+		return fmt.Errorf("offline manifest cases %q and %q reuse a target or control user ID", previous, caseID)
+	}
+	login = strings.ToLower(login)
+	if previous, exists := logins[login]; exists && previous != caseID {
+		return fmt.Errorf("offline manifest cases %q and %q reuse a target or control login", previous, caseID)
+	}
+	ids[id] = caseID
+	logins[login] = caseID
 	return nil
 }
 

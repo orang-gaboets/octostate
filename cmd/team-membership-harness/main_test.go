@@ -138,6 +138,62 @@ func TestRunReportsMissingCredentialEvidencePerCohort(t *testing.T) {
 	}
 }
 
+func TestRunReportsMissingAppPrincipalIDsPerCohort(t *testing.T) {
+	for _, field := range []string{"app_id", "installation_id"} {
+		t.Run(field, func(t *testing.T) {
+			code, stdout, stderr := runModifiedFixture(t, func(fixture string) string {
+				var manifest struct {
+					membershipharness.Manifest
+					Cases []struct {
+						membershipharness.Scenario
+						Credential struct {
+							Kind membershipharness.CredentialKind `json:"kind"`
+							App  map[string]json.RawMessage       `json:"app,omitempty"`
+							PAT  json.RawMessage                  `json:"pat,omitempty"`
+						} `json:"credential"`
+					} `json:"cases"`
+				}
+				if err := json.Unmarshal([]byte(fixture), &manifest); err != nil {
+					t.Fatal(err)
+				}
+				for i := range manifest.Cases {
+					delete(manifest.Cases[i].Credential.App, field)
+				}
+				data, err := json.Marshal(manifest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(data)
+			})
+			if code != 1 || stderr != "" {
+				t.Fatalf("exit = %d, stderr = %q, want exit 1 with empty stderr", code, stderr)
+			}
+			var report membershipharness.Report
+			if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+				t.Fatal(err)
+			}
+			if len(report.Cases) != 3 {
+				t.Fatalf("report cases = %d, want 3", len(report.Cases))
+			}
+			cohorts := []membershipharness.CredentialCohort{
+				membershipharness.CohortAppAll, membershipharness.CohortAppSelected, membershipharness.CohortClassicPAT,
+			}
+			for i, result := range report.Cases {
+				if result.Cohort != cohorts[i] || result.ID != string(cohorts[i]) {
+					t.Errorf("report case %d identity = %q/%q, want %q", i, result.Cohort, result.ID, cohorts[i])
+				}
+				if result.Cohort == membershipharness.CohortClassicPAT {
+					if result.Status != membershipharness.StatusSimulatedPass || result.DeleteRequests != 1 || result.RestoreRequests != 1 {
+						t.Errorf("PAT result = %#v, want simulated pass with one removal and restore", result)
+					}
+				} else if result.Status != membershipharness.StatusUnresolved || result.Reason != "app_installation_identity_invalid" || result.DeleteRequests != 0 || result.RestoreRequests != 0 {
+					t.Errorf("App result = %#v, want unresolved identity with zero writes", result)
+				}
+			}
+		})
+	}
+}
+
 func TestRunRedactsInvalidManifestDiagnostics(t *testing.T) {
 	const sentinel = "offline-private-sentinel"
 	for _, tc := range []struct {
@@ -148,12 +204,16 @@ func TestRunRedactsInvalidManifestDiagnostics(t *testing.T) {
 		{"evaluation time", "evaluation_time", strings.NewReplacer("2026-12-05T04:00:00Z", sentinel).Replace},
 		{"duplicate authorization", "authorization ID", strings.NewReplacer("offline-approval-remove-app-all", sentinel, "offline-approval-restore-app-all", sentinel).Replace},
 		{"duplicate member", "member login", strings.NewReplacer("offline-member-app-all", sentinel, "offline-control-app-all", sentinel).Replace},
+		{"cross-cohort target logins", "target or control login", strings.NewReplacer("offline-member-app-all", sentinel, "offline-member-app-selected", strings.ToUpper(sentinel)).Replace},
+		{"cross-cohort control logins", "target or control login", strings.NewReplacer("offline-control-app-all", sentinel, "offline-control-app-selected", strings.ToUpper(sentinel)).Replace},
+		{"cross-cohort target and control login", "target or control login", strings.NewReplacer("offline-member-app-all", sentinel, "offline-control-app-selected", strings.ToUpper(sentinel)).Replace},
 		{"unknown property", "field", strings.NewReplacer(`"schema_version"`, `"`+sentinel+`"`).Replace},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code, stdout, stderr := runModifiedFixture(t, tc.modify)
-			if code != 2 || stdout != "" || !strings.Contains(stderr, tc.label) || strings.Contains(stderr, sentinel) {
-				t.Errorf("exit %d, stdout empty %t, expected diagnostic %t, disclosed sentinel %t", code, stdout == "", strings.Contains(stderr, tc.label), strings.Contains(stderr, sentinel))
+			disclosed := strings.Contains(strings.ToLower(stderr), sentinel)
+			if code != 2 || stdout != "" || !strings.Contains(stderr, tc.label) || disclosed {
+				t.Errorf("exit %d, stdout empty %t, expected diagnostic %t, disclosed sentinel %t", code, stdout == "", strings.Contains(stderr, tc.label), disclosed)
 			}
 		})
 	}

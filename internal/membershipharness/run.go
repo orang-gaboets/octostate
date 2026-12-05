@@ -499,8 +499,12 @@ func validateCredential(scenario Scenario, target TargetCase, now time.Time) (Ca
 	var reason string
 	switch scenario.Cohort {
 	case CohortAppAll, CohortAppSelected:
-		if scenario.Credential.App == nil {
+		app := scenario.Credential.App
+		if app == nil {
 			return StatusUnresolved, "app_credential_evidence_missing"
+		}
+		if app.AppID == 0 || app.InstallationID == 0 {
+			return StatusUnresolved, "app_installation_identity_invalid"
 		}
 		reason = validateAppCredential(scenario, deadline, now)
 	case CohortClassicPAT:
