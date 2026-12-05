@@ -69,6 +69,7 @@ func validScenario(now time.Time, cohort CredentialCohort) Scenario {
 		TeamRole:          "maintainer",
 		Inherited:         boolPointer(false),
 	}
+	members := []MembershipEvidence{member, control}
 	revalidation := &RevalidationEvidence{
 		OrganizationID:   org.ID,
 		TeamID:           team.ID,
@@ -108,6 +109,11 @@ func validScenario(now time.Time, cohort CredentialCohort) Scenario {
 	case CohortClassicPAT:
 		credential.Kind = CredentialKindPAT
 		patActorID = 408000321
+		members = append(members, MembershipEvidence{
+			UserID: patActorID, Login: "offline-pat-maintainer-classic-pat",
+			OrganizationState: "active", OrganizationRole: "member",
+			TeamState: "active", TeamRole: "maintainer", Inherited: boolPointer(false),
+		})
 		tokenRef = "synthetic-classic-pat-reference"
 		credential.PAT = &PATCredentialEvidence{
 			ActorID: patActorID, PinnedActorID: patActorID,
@@ -147,7 +153,7 @@ func validScenario(now time.Time, cohort CredentialCohort) Scenario {
 		Credential:           credential,
 		Organization:         org,
 		Team:                 team,
-		Members:              []MembershipEvidence{member, control},
+		Members:              members,
 		MembersComplete:      true,
 		RestrictedVisibility: boolPointer(false),
 		Targets: []TargetCase{{
@@ -275,6 +281,9 @@ func TestRunOfflineRejectsInvalidManifestBeforeRunningCases(t *testing.T) {
 		{name: "shared installation principal", mutate: func(m *Manifest) { m.Cases[1].Credential.App.InstallationID = m.Cases[0].Credential.App.InstallationID }},
 		{name: "shared cohort credential reference", mutate: func(m *Manifest) { m.Cases[1].Credential.App.TokenRef = m.Cases[0].Credential.App.TokenRef }},
 		{name: "PAT actor overlaps fixture identity", mutate: func(m *Manifest) { m.Cases[2].Credential.PAT.ActorID = m.Cases[0].Targets[0].Identity.ID }},
+		{name: "PAT actor is target", mutate: func(m *Manifest) { m.Cases[2].Credential.PAT.ActorID = m.Cases[2].Targets[0].Identity.ID }},
+		{name: "PAT maintainer missing from complete member list", mutate: func(m *Manifest) { m.Cases[2].Members = m.Cases[2].Members[:2] }},
+		{name: "PAT maintainer listed with wrong role", mutate: func(m *Manifest) { m.Cases[2].Members[2].TeamRole = "member" }},
 		{name: "credential reference is not synthetic", mutate: func(m *Manifest) { m.Cases[0].Credential.App.TokenRef = "synthetic-bearer value" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -284,6 +293,21 @@ func TestRunOfflineRejectsInvalidManifestBeforeRunningCases(t *testing.T) {
 				t.Fatal("RunOffline returned nil error, want manifest validation error")
 			}
 		})
+	}
+}
+
+func TestPATMaintainerMayBeDistinctNonTargetMemberInItsCohort(t *testing.T) {
+	m := validManifest()
+	pat := m.Cases[2].Credential.PAT
+	if pat.ActorID == m.Cases[2].Targets[0].Identity.ID {
+		t.Fatal("fixture PAT actor overlaps target")
+	}
+	member, found := memberByID(m.Cases[2].Members, pat.ActorID)
+	if !found || member.TeamState != "active" || member.TeamRole != "maintainer" {
+		t.Fatalf("PAT actor membership = %#v, found %v; want active maintainer", member, found)
+	}
+	if _, err := RunOffline(context.Background(), m); err != nil {
+		t.Fatalf("RunOffline rejected same-cohort PAT maintainer evidence: %v", err)
 	}
 }
 
@@ -312,7 +336,14 @@ func TestOfflineEligibilityRejectsCredentialEvidenceOutsideApprovedCeilings(t *t
 			s.Credential.App.ExpiresAt = s.Targets[0].Authorization.WindowEnd.Add(time.Minute)
 		}},
 		{name: "IAT reference changed before execution", cohort: CohortAppAll, mutate: func(s *Scenario) { s.Credential.App.ExecutionTokenRef = "synthetic-replacement-token" }},
-		{name: "PAT actor mismatch", cohort: CohortClassicPAT, mutate: func(s *Scenario) { s.Credential.PAT.ActorID++ }},
+		{name: "PAT actor mismatch", cohort: CohortClassicPAT, mutate: func(s *Scenario) {
+			s.Credential.PAT.ActorID++
+			for i := range s.Members {
+				if s.Members[i].UserID == s.Credential.PAT.ActorID-1 {
+					s.Members[i].UserID = s.Credential.PAT.ActorID
+				}
+			}
+		}},
 		{name: "PAT lacks safety runway", cohort: CohortClassicPAT, mutate: func(s *Scenario) {
 			s.Credential.PAT.ExpiresAt = s.Targets[0].Authorization.WindowEnd.Add(30 * time.Second)
 		}},
@@ -960,6 +991,11 @@ func TestAuthorizationBindsExactCredentialPrincipalAndReference(t *testing.T) {
 		{name: "valid replacement PAT principal", cohort: CohortClassicPAT, mutate: func(s *Scenario) {
 			s.Credential.PAT.ActorID++
 			s.Credential.PAT.PinnedActorID++
+			for i := range s.Members {
+				if s.Members[i].UserID == s.Credential.PAT.ActorID-1 {
+					s.Members[i].UserID = s.Credential.PAT.ActorID
+				}
+			}
 		}, wantReason: "authorization_credential_mismatch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

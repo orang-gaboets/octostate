@@ -199,8 +199,17 @@ func validateCohortPrincipalIDs(cases []Scenario, fixtureUserIDs map[int64]strin
 			if pat == nil {
 				continue
 			}
-			if owner, exists := fixtureUserIDs[pat.ActorID]; exists {
+			if owner, exists := fixtureUserIDs[pat.ActorID]; exists && owner != scenario.ID {
 				return fmt.Errorf("offline manifest PAT actor in case %q reuses fixture user ID from case %q", scenario.ID, owner)
+			}
+			if pat.TeamRoleVerified && pat.TeamRole == "maintainer" {
+				if _, target := targetIdentityByID(scenario.Targets, pat.ActorID); target {
+					return fmt.Errorf("offline manifest case %q PAT actor must be separate from target identities", scenario.ID)
+				}
+				member, found := memberByID(scenario.Members, pat.ActorID)
+				if !found || member.OrganizationState != "active" || member.TeamState != "active" || member.TeamRole != pat.TeamRole {
+					return fmt.Errorf("offline manifest case %q verified PAT maintainer must appear as an active maintainer in the complete member list", scenario.ID)
+				}
 			}
 			credentialRef = pat.TokenRef
 		}
@@ -212,6 +221,24 @@ func validateCohortPrincipalIDs(cases []Scenario, fixtureUserIDs map[int64]strin
 		}
 	}
 	return nil
+}
+
+func targetIdentityByID(targets []TargetCase, id int64) (TargetIdentity, bool) {
+	for _, target := range targets {
+		if target.Identity.ID == id {
+			return target.Identity, true
+		}
+	}
+	return TargetIdentity{}, false
+}
+
+func memberByID(members []MembershipEvidence, id int64) (MembershipEvidence, bool) {
+	for _, member := range members {
+		if member.UserID == id {
+			return member, true
+		}
+	}
+	return MembershipEvidence{}, false
 }
 
 func validateScenario(scenario Scenario, caseIDs map[string]struct{}, cohorts map[CredentialCohort]struct{}, authorizationIDs map[string]struct{}, teamIDs, fixtureUserIDs map[int64]string) error {

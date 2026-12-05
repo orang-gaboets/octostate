@@ -330,6 +330,15 @@
           "team_state": "active",
           "team_role": "maintainer",
           "inherited": false
+        },
+        {
+          "user_id": 408000321,
+          "login": "offline-pat-maintainer-classic-pat",
+          "organization_state": "active",
+          "organization_role": "member",
+          "team_state": "active",
+          "team_role": "maintainer",
+          "inherited": false
         }
       ],
       "members_complete": true,
