@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"unicode"
 )
 
 const maxManifestBytes = 1 << 20
@@ -25,6 +26,15 @@ func DecodeManifest(r io.Reader) (Manifest, error) {
 	if len(data) > maxManifestBytes {
 		return Manifest{}, errors.New("offline manifest exceeds 1 MiB limit")
 	}
+	// Check syntax (including the decoder's nesting limit) and require exactly one value.
+	if !json.Valid(data) {
+		return Manifest{}, errors.New("invalid offline manifest JSON")
+	}
+	keys := json.NewDecoder(bytes.NewReader(data))
+	keys.UseNumber()
+	if err := checkUniqueFields(keys); err != nil {
+		return Manifest{}, err
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	var wire struct {
@@ -41,17 +51,56 @@ func DecodeManifest(r io.Reader) (Manifest, error) {
 			return Manifest{}, errors.New("offline manifest evaluation_time is invalid")
 		}
 	}
-	var trailing any
-	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
-		if err == nil {
-			return Manifest{}, errors.New("offline manifest contains trailing JSON value")
-		}
-		return Manifest{}, errors.New("invalid trailing manifest data")
-	}
 	if err := manifest.Validate(); err != nil {
 		return Manifest{}, err
 	}
 	return manifest, nil
+}
+
+// checkUniqueFields consumes one value, keeping a separate set of names per
+// object. Fold property names because encoding/json matches struct tags with
+// Unicode simple case folding.
+func checkUniqueFields(dec *json.Decoder) error {
+	token, err := dec.Token()
+	if err != nil {
+		return errors.New("invalid offline manifest JSON value")
+	}
+	if token != json.Delim('{') && token != json.Delim('[') {
+		return nil
+	}
+	names := make(map[string]struct{})
+	for dec.More() {
+		if token == json.Delim('{') {
+			key, err := dec.Token()
+			name, ok := key.(string)
+			if err != nil || !ok {
+				return errors.New("invalid offline manifest property")
+			}
+			name = strings.Map(foldPropertyRune, name)
+			if _, exists := names[name]; exists {
+				return errors.New("offline manifest contains a duplicate property")
+			}
+			names[name] = struct{}{}
+		}
+		if err := checkUniqueFields(dec); err != nil {
+			return err
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return errors.New("invalid offline manifest JSON container")
+	}
+	return nil
+}
+
+// Each simple-fold cycle wraps to its smallest rune.
+func foldPropertyRune(r rune) rune {
+	for {
+		next := unicode.SimpleFold(r)
+		if next <= r {
+			return next
+		}
+		r = next
+	}
 }
 
 // LoadManifest reads a local, versioned fixture file. It never resolves a URL.

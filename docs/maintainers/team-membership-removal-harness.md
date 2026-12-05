@@ -20,10 +20,10 @@ organization ID, as the eventual disposable environment will.
 The manifest is evidence for exercising the harness. Its synthetic approval
 receipts are not real approvals, and its credential fields do not contain
 tokens, keys, or secret values. Do not copy production or #247 evidence into
-this fixture. The parser rejects unknown fields, including unrecognized
-credential fields. It requires synthetic identifiers for App and PAT
-`token_ref` and `execution_token_ref` fields and for both removal and reset
-authorization `credential_ref` fields.
+this fixture. The parser rejects unknown fields and repeated properties within
+an object, including case variants of the same field. It requires synthetic
+identifiers for App and PAT `token_ref` and `execution_token_ref` fields and
+for both removal and reset authorization `credential_ref` fields.
 
 ## Run the offline fixture
 
@@ -39,8 +39,9 @@ stderr. The report labels its read evidence as
 `predecoded_offline_fixture`. It exits 0 when all cohort cases pass or are
 already verified absent, 1 when the report includes an ineligible, unresolved,
 failed, or uncertain case, and 2 for invalid arguments, an unreadable or
-invalid manifest, or a report-write error. The report contains safe status and
-reason codes, not credential or authorization values.
+invalid manifest, or a report-write error. The report identifies targets by
+numeric user ID and returns fixed status and reason codes. It omits credential
+and authorization values.
 
 ## Safety checks modeled
 
@@ -51,11 +52,12 @@ the team is standalone and non-secret, visibility and pagination are complete,
 and the target is an active ordinary member with explicit
 `inherited: false`. Missing or null origin, incomplete visibility, conflicting
 reads, unknown external management, or changed revalidation evidence fails
-closed. Known external management, inherited membership, and elevated target
+closed. Revalidation of a standalone team requires an explicit null
+`parent_id`. Known external management, inherited membership, and elevated target
 roles are ineligible.
 
 The App cohorts bind the actual App and installation identities to pinned IDs,
-check the organization account, reject suspended installations, require
+check the organization account, require explicit `suspended: false` and
 effective `members: write`, enforce the repository selection, and bind both
 operation receipts to the same synthetic token reference and App principal. The
 App-selected case requires matching nonempty selected and pinned repository
@@ -63,9 +65,10 @@ lists and a nonempty excluded list disjoint from the selected list. Each list
 contains only positive, unique repository IDs.
 
 The classic PAT case binds both receipts to a synthetic token reference and actor,
-checks the verified organization role and role on the exact team, SSO evidence,
-expiry, and the exact `write:org` scope ceiling. Only a verified team
-maintainer or organization owner is eligible for the PAT case, matching
+checks the verified organization role and role on the exact team, requires both
+`sso_required` and `sso_authorized`, and checks expiry and the exact
+`write:org` scope ceiling. Only a verified team maintainer or organization
+owner is eligible for the PAT case, matching
 GitHub's [team membership guidance](https://docs.github.com/en/organizations/organizing-members-into-teams#removing-organization-members-from-a-team)
 and [REST endpoint requirements](https://docs.github.com/en/rest/teams/members?apiVersion=2022-11-28#remove-team-membership-for-a-user).
 Every case must have enough credential and authorization runway to cover its

@@ -120,3 +120,25 @@ func TestRunReportsTargetByIDWithoutDisclosingLogin(t *testing.T) {
 		t.Errorf("expected unresolved result identifying the numeric target")
 	}
 }
+
+func TestRunRejectsDuplicateJSONPropertiesBeforeDecoding(t *testing.T) {
+	const sentinel = "offline-private-sentinel"
+	const token = `"token_ref": "synthetic-app-all-reference"`
+	for _, tc := range []struct{ name, old, replacement string }{
+		{"nested credential", token, `"token_ref": "` + sentinel + `", ` + token},
+		{"case variant credential", token, `"TOKEN_REF": "` + sentinel + `", ` + token},
+		{"escaped credential key", token, `"to\u006ben_ref": "` + sentinel + `", ` + token},
+		{"unicode case variant credential", token, `"to\u212Aen_ref": "` + sentinel + `", ` + token},
+		{"root property", `"schema_version":`, `"schema_version": false, "schema_version":`},
+		{"unknown key", `"schema_version":`, `"` + sentinel + `": false, "` + sentinel + `": true, "schema_version":`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, stdout, stderr := runModifiedFixture(t, func(data string) string {
+				return strings.Replace(data, tc.old, tc.replacement, 1)
+			})
+			if code != 2 || stdout != "" || !strings.Contains(stderr, "duplicate") || strings.Contains(stderr, sentinel) {
+				t.Fatalf("exit %d, stdout empty %t, duplicate diagnostic %t, disclosed sentinel %t", code, stdout == "", strings.Contains(stderr, "duplicate"), strings.Contains(stderr, sentinel))
+			}
+		})
+	}
+}
