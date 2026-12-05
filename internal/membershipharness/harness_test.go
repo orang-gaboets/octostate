@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -1018,6 +1019,60 @@ func TestPartialResetReportsCompletedFailedAndUnattemptedTargets(t *testing.T) {
 	}
 }
 
+func TestRestoreStopsOnTrailingJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		method      string
+		suffix      string
+		wantReason  string
+		wantMethods []string
+	}{
+		{"identity with garbage", http.MethodGet, " malformed", "restore_identity_unverified", []string{http.MethodGet}},
+		{"identity with another value", http.MethodGet, " {}", "restore_identity_unverified", []string{http.MethodGet}},
+		{"restore with garbage", http.MethodPut, " malformed", "restore_state_unverified", []string{http.MethodGet, http.MethodPut}},
+		{"restore with another value", http.MethodPut, " {}", "restore_state_unverified", []string{http.MethodGet, http.MethodPut}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scenario := validManifest().Cases[0]
+			addTwoExtraTargets(t, &scenario)
+			transport := newOfflineTransport(scenario)
+			for _, target := range scenario.Targets {
+				transport.targetPresent[target.Identity.ID] = false
+			}
+			client, err := newOfflineHTTPClient(roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				response, err := transport.RoundTrip(req)
+				if err == nil && req.Method == tc.method {
+					response.Body = struct {
+						io.Reader
+						io.Closer
+					}{io.MultiReader(response.Body, strings.NewReader(tc.suffix)), response.Body}
+				}
+				return response, err
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := CaseResult{Targets: make([]TargetResult, len(scenario.Targets))}
+			ok := executeRestores(context.Background(), client, scenario, scenario.Targets, []int{0, 1, 2}, transport, &result)
+			if ok || result.Status != StatusUncertain || result.Reason != tc.wantReason || result.Restored {
+				t.Errorf("restore result = %#v, want uncertain with reason %q", result, tc.wantReason)
+			}
+			var methods []string
+			for _, request := range transport.requests {
+				methods = append(methods, request.Method)
+			}
+			if !slices.Equal(methods, tc.wantMethods) || result.RestoreRequests != len(tc.wantMethods)-1 {
+				t.Errorf("request methods = %v, reported PUTs = %d, want %v", methods, result.RestoreRequests, tc.wantMethods)
+			}
+			for i, want := range []TargetStatus{TargetUncertain, TargetUnattempted, TargetUnattempted} {
+				if got := result.Targets[i].ResetStatus; got != want {
+					t.Errorf("target %d reset status = %q, want %q", i, got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestEachRestoreHasFreshIdentityReadImmediatelyBeforePut(t *testing.T) {
 	scenario := validManifest().Cases[0]
 	addTwoExtraTargets(t, &scenario)
@@ -1593,6 +1648,12 @@ func TestDecoderToRunnerRequiresExplicitVisibilityHierarchyAndMemberLists(t *tes
 type testRoundTripper struct {
 	response *http.Response
 	calls    int
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
 }
 
 func (rt *testRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {

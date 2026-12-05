@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"reflect"
 	"sort"
@@ -211,9 +212,9 @@ func executeRestores(ctx context.Context, client *http.Client, scenario Scenario
 			ID    int64  `json:"id"`
 			Login string `json:"login"`
 		}
-		decodeErr := json.NewDecoder(identityResponse.Body).Decode(&identity)
+		identityDecoded := decodeSingleJSON(identityResponse.Body, &identity)
 		_ = identityResponse.Body.Close()
-		if identityResponse.StatusCode != http.StatusOK || decodeErr != nil || identity.ID != target.Identity.ID || !strings.EqualFold(identity.Login, target.Identity.Login) {
+		if identityResponse.StatusCode != http.StatusOK || !identityDecoded || identity.ID != target.Identity.ID || !strings.EqualFold(identity.Login, target.Identity.Login) {
 			return failReset(result, targets, removed, position, i, transport, "restore_identity_unverified", TargetUncertain)
 		}
 		request, err := newRestoreRequest(scenario.Organization.ID, scenario.Team.ID, target.Identity.Login)
@@ -231,10 +232,10 @@ func executeRestores(ctx context.Context, client *http.Client, scenario Scenario
 			return failResetWithStatus(result, targets, removed, position, i, transport, "restore_"+mutationErrorCode(response), targetStatusFor(status), status)
 		}
 		var restored restoredMembershipState
-		decodeErr = json.NewDecoder(response.Body).Decode(&restored)
+		restoreDecoded := decodeSingleJSON(response.Body, &restored)
 		_ = response.Body.Close()
 		modeled, exists := transport.restoredMembership[target.Identity.ID]
-		restoredVerified := decodeErr == nil && exists && transport.targetPresent[target.Identity.ID] && restored.State == "active" && restored.Role == "member" && restored == modeled && modeled.State == "active" && modeled.Role == "member"
+		restoredVerified := restoreDecoded && exists && transport.targetPresent[target.Identity.ID] && restored.State == "active" && restored.Role == "member" && restored == modeled && modeled.State == "active" && modeled.Role == "member"
 		if !transport.controlsUnchanged() {
 			targetStatus := TargetUncertain
 			if restoredVerified {
@@ -251,6 +252,15 @@ func executeRestores(ctx context.Context, client *http.Client, scenario Scenario
 	result.ControlsUnchanged = true
 	result.Restored = true
 	return true
+}
+
+func decodeSingleJSON(body io.Reader, value any) bool {
+	decoder := json.NewDecoder(body)
+	if err := decoder.Decode(value); err != nil {
+		return false
+	}
+	_, err := decoder.Token()
+	return err == io.EOF
 }
 
 func failReset(result *CaseResult, targets []TargetCase, removed []int, position, current int, transport *offlineTransport, reason string, status TargetStatus) bool {
