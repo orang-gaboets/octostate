@@ -202,10 +202,10 @@ func validateCohortPrincipalIDs(cases []Scenario, fixtureUserIDs map[int64]strin
 			if owner, exists := fixtureUserIDs[pat.ActorID]; exists && owner != scenario.ID {
 				return fmt.Errorf("offline manifest PAT actor in case %q reuses fixture user ID from case %q", scenario.ID, owner)
 			}
+			if _, target := targetIdentityByID(scenario.Targets, pat.ActorID); target {
+				return fmt.Errorf("offline manifest case %q PAT actor must be separate from target identities", scenario.ID)
+			}
 			if pat.TeamRoleVerified && pat.TeamRole == "maintainer" {
-				if _, target := targetIdentityByID(scenario.Targets, pat.ActorID); target {
-					return fmt.Errorf("offline manifest case %q PAT actor must be separate from target identities", scenario.ID)
-				}
 				member, found := memberByID(scenario.Members, pat.ActorID)
 				if !found || member.OrganizationState != "active" || member.TeamState != "active" || member.TeamRole != pat.TeamRole {
 					return fmt.Errorf("offline manifest case %q verified PAT maintainer must appear as an active maintainer in the complete member list", scenario.ID)

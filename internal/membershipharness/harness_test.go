@@ -442,6 +442,22 @@ func TestVerifiedOrganizationOwnerIsAnEligiblePATActor(t *testing.T) {
 	}
 }
 
+func TestVerifiedOrganizationOwnerPATActorCannotBeTarget(t *testing.T) {
+	manifest := validManifest()
+	scenario := scenarioByCohort(t, &manifest, CohortClassicPAT)
+	pat := scenario.Credential.PAT
+	pat.OrganizationRole = "owner"
+	pat.TeamRole = "member"
+	pat.ActorID = scenario.Targets[0].Identity.ID
+	pat.PinnedActorID = pat.ActorID
+	scenario.Targets[0].Authorization.PATActorID = pat.ActorID
+	scenario.Targets[0].ResetAuthorization.PATActorID = pat.ActorID
+
+	if _, err := RunOffline(context.Background(), manifest); err == nil {
+		t.Fatal("RunOffline returned nil error, want owner PAT target-overlap validation error")
+	}
+}
+
 func TestOfflineEligibilityRequiresCompleteDirectOrdinaryMembershipAndStandaloneTeam(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
