@@ -139,8 +139,8 @@ func validateOrganizationAllowlist(ids []int64) error {
 	}
 	allowed := make(map[int64]struct{}, len(ids))
 	for _, id := range ids {
-		if id <= 0 || id == known247OrgID {
-			return fmt.Errorf("offline manifest contains forbidden organization ID %d", id)
+		if id != offlineFixtureOrgID {
+			return fmt.Errorf("offline manifest contains unapproved organization ID %d", id)
 		}
 		if _, exists := allowed[id]; exists {
 			return fmt.Errorf("offline manifest repeats organization ID %d", id)

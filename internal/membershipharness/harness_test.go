@@ -274,6 +274,29 @@ func TestRunOfflineRejectsInvalidManifestBeforeRunningCases(t *testing.T) {
 		{name: "unsupported schema", mutate: func(m *Manifest) { m.SchemaVersion = 2 }},
 		{name: "non GitHub API host", mutate: func(m *Manifest) { m.APIHost = "https://example.invalid" }},
 		{name: "empty allowlist", mutate: func(m *Manifest) { m.AllowedOrganizationIDs = nil }},
+		{name: "unapproved organization ID", mutate: func(m *Manifest) {
+			const unapprovedID = int64(987654321)
+			m.AllowedOrganizationIDs = []int64{unapprovedID}
+			for i := range m.Cases {
+				scenario := &m.Cases[i]
+				scenario.Organization.ID = unapprovedID
+				scenario.Team.OrganizationID = unapprovedID
+				if scenario.Credential.App != nil {
+					scenario.Credential.App.AccountID = unapprovedID
+				}
+				if scenario.Credential.PAT != nil {
+					scenario.Credential.PAT.OrganizationID = unapprovedID
+				}
+				for j := range scenario.Targets {
+					target := &scenario.Targets[j]
+					target.Authorization.OrganizationID = unapprovedID
+					target.ResetAuthorization.OrganizationID = unapprovedID
+					if target.Revalidation != nil {
+						target.Revalidation.OrganizationID = unapprovedID
+					}
+				}
+			}
+		}},
 		{name: "duplicate case IDs", mutate: func(m *Manifest) { m.Cases[1].ID = m.Cases[0].ID }},
 		{name: "duplicate cohort team ID", mutate: func(m *Manifest) { m.Cases[1].Team.ID = m.Cases[0].Team.ID }},
 		{name: "duplicate cohort target ID", mutate: func(m *Manifest) { m.Cases[1].Targets[0].Identity.ID = m.Cases[0].Targets[0].Identity.ID }},

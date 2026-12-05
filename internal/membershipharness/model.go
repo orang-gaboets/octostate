@@ -10,9 +10,11 @@ import (
 
 // ManifestSchemaVersion is the version required by offline fixture manifests.
 const (
-	ManifestSchemaVersion        = 1
-	apiVersion                   = "2022-11-28"
-	githubAPIHost                = "https://api.github.com"
+	ManifestSchemaVersion = 1
+	apiVersion            = "2022-11-28"
+	githubAPIHost         = "https://api.github.com"
+	// offlineFixtureOrgID keeps the offline manifest allowlist code-pinned.
+	offlineFixtureOrgID    int64 = 408000001
 	known247OrgID          int64 = 321418529
 	expiryWindow                 = time.Minute
 	evidenceModePredecoded       = "predecoded_offline_fixture"

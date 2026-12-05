@@ -24,6 +24,8 @@ this fixture. The parser rejects unknown fields and repeated properties within
 an object, including case variants of the same field. It requires synthetic
 identifiers for App and PAT `token_ref` and `execution_token_ref` fields and
 for both removal and reset authorization `credential_ref` fields.
+The offline command accepts only the fixture's code-pinned synthetic
+organization ID; the manifest cannot expand that allowlist.
 
 ## Run the offline fixture
 
