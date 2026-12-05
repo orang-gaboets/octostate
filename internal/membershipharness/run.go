@@ -370,6 +370,15 @@ func listedMembership(scenario Scenario, identity TargetIdentity) (*MembershipEv
 }
 
 func validateDirectMembership(listed MembershipEvidence) (CaseStatus, string) {
+	if !knownMembershipState(listed.OrganizationState, "pending", "suspended") || !knownMembershipState(listed.TeamState, "pending", "suspended") {
+		return StatusUnresolved, "membership_state_unknown"
+	}
+	if listed.OrganizationRole != "member" && listed.OrganizationRole != "owner" {
+		return StatusUnresolved, "organization_role_unknown"
+	}
+	if listed.TeamRole != "member" && listed.TeamRole != "maintainer" {
+		return StatusUnresolved, "team_role_unknown"
+	}
 	if listed.OrganizationState != "active" || listed.OrganizationRole != "member" || listed.TeamState != "active" || listed.TeamRole != "member" {
 		return StatusIneligible, "target_not_active_ordinary_member"
 	}
@@ -380,6 +389,18 @@ func validateDirectMembership(listed MembershipEvidence) (CaseStatus, string) {
 		return StatusIneligible, "membership_is_inherited"
 	}
 	return statusEligible, ""
+}
+
+func knownMembershipState(state string, disqualifying ...string) bool {
+	if state == "active" {
+		return true
+	}
+	for _, known := range disqualifying {
+		if state == known {
+			return true
+		}
+	}
+	return false
 }
 
 func validateCredential(scenario Scenario, target TargetCase, now time.Time) string {

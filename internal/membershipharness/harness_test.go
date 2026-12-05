@@ -401,7 +401,11 @@ func TestOfflineEligibilityRequiresCompleteDirectOrdinaryMembershipAndStandalone
 		mutate func(*Scenario)
 	}{
 		{name: "unknown origin", mutate: func(s *Scenario) { targetMembership(s).Inherited = nil }},
-		{name: "inherited origin", mutate: func(s *Scenario) { targetMembership(s).Inherited = boolPointer(true) }},
+		{name: "inherited origin", mutate: func(s *Scenario) {
+			targetMembership(s).Inherited = boolPointer(true)
+			s.Targets[0].TargetedMembership.Inherited = boolPointer(true)
+			s.Targets[0].Revalidation.Membership.Inherited = boolPointer(true)
+		}},
 		{name: "maintainer target", mutate: func(s *Scenario) {
 			targetMembership(s).TeamRole = "maintainer"
 			s.Targets[0].TargetedMembership.TeamRole = "maintainer"
@@ -439,6 +443,80 @@ func TestOfflineEligibilityRequiresCompleteDirectOrdinaryMembershipAndStandalone
 				t.Fatalf("result = %#v, want ineligible or unresolved with zero DELETEs", result)
 			}
 		})
+	}
+}
+
+func TestUnknownMembershipStateAndOrganizationRoleAreUnresolved(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*MembershipEvidence)
+	}{
+		{"missing organization state", func(m *MembershipEvidence) { m.OrganizationState = "" }},
+		{"unknown organization state", func(m *MembershipEvidence) { m.OrganizationState = "mystery" }},
+		{"missing team state", func(m *MembershipEvidence) { m.TeamState = "" }},
+		{"unknown team state", func(m *MembershipEvidence) { m.TeamState = "mystery" }},
+		{"missing organization role", func(m *MembershipEvidence) { m.OrganizationRole = "" }},
+		{"unknown organization role", func(m *MembershipEvidence) { m.OrganizationRole = "maintainer" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := validManifest()
+			s := &manifest.Cases[0]
+			tc.mutate(&s.Members[0])
+			s.Targets[0].TargetedMembership = &s.Members[0]
+			s.Targets[0].Revalidation.Membership = s.Members[0]
+			got, err := RunOffline(context.Background(), manifest)
+			if err != nil {
+				t.Fatalf("RunOffline returned error: %v", err)
+			}
+			result := caseResult(t, got, string(CohortAppAll))
+			if result.Status != StatusUnresolved || result.DeleteRequests != 0 {
+				t.Fatalf("result = %#v, want unresolved with zero DELETEs", result)
+			}
+		})
+	}
+}
+
+func TestKnownDisqualifyingMembershipEvidenceRemainsIneligible(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*MembershipEvidence)
+	}{
+		{"suspended organization member", func(m *MembershipEvidence) { m.OrganizationState = "suspended" }},
+		{"pending team member", func(m *MembershipEvidence) { m.TeamState = "pending" }},
+		{"organization owner", func(m *MembershipEvidence) { m.OrganizationRole = "owner" }},
+		{"team maintainer", func(m *MembershipEvidence) { m.TeamRole = "maintainer" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := validManifest()
+			s := &manifest.Cases[0]
+			tc.mutate(&s.Members[0])
+			s.Targets[0].TargetedMembership = &s.Members[0]
+			s.Targets[0].Revalidation.Membership = s.Members[0]
+			got, err := RunOffline(context.Background(), manifest)
+			if err != nil {
+				t.Fatalf("RunOffline returned error: %v", err)
+			}
+			result := caseResult(t, got, string(CohortAppAll))
+			if result.Status != StatusIneligible || result.Reason != "target_not_active_ordinary_member" || result.DeleteRequests != 0 {
+				t.Fatalf("result = %#v, want ineligible target_not_active_ordinary_member with zero DELETEs", result)
+			}
+		})
+	}
+}
+
+func TestInheritedMembershipIsConsistentAndIneligible(t *testing.T) {
+	manifest := validManifest()
+	s := &manifest.Cases[0]
+	s.Members[0].Inherited = boolPointer(true)
+	s.Targets[0].TargetedMembership.Inherited = boolPointer(true)
+	s.Targets[0].Revalidation.Membership.Inherited = boolPointer(true)
+	got, err := RunOffline(context.Background(), manifest)
+	if err != nil {
+		t.Fatalf("RunOffline returned error: %v", err)
+	}
+	result := caseResult(t, got, string(CohortAppAll))
+	if result.Status != StatusIneligible || result.Reason != "membership_is_inherited" || result.DeleteRequests != 0 {
+		t.Fatalf("result = %#v, want ineligible membership_is_inherited with zero DELETEs", result)
 	}
 }
 
