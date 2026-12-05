@@ -44,6 +44,7 @@ func validScenario(now time.Time, cohort CredentialCohort) Scenario {
 		Slug:               "offline-fixture-" + cohortLabel,
 		CanonicalSlug:      "offline-fixture-" + cohortLabel,
 		ParentFieldPresent: true,
+		parentIDPresent:    true,
 		Children:           []int64{},
 		ChildrenComplete:   true,
 		Privacy:            "closed",
@@ -72,7 +73,7 @@ func validScenario(now time.Time, cohort CredentialCohort) Scenario {
 		OrganizationID:   org.ID,
 		TeamID:           team.ID,
 		ParentID:         observedParentID{id: team.ParentID, present: true},
-		Children:         append([]int64(nil), team.Children...),
+		Children:         append([]int64{}, team.Children...),
 		ChildrenComplete: team.ChildrenComplete,
 		Membership:       member,
 	}
@@ -141,13 +142,14 @@ func validScenario(now time.Time, cohort CredentialCohort) Scenario {
 	reset.Operation = "restore"
 	reset.Effect = "restore only the pinned direct membership"
 	return Scenario{
-		ID:              caseID,
-		Cohort:          cohort,
-		Credential:      credential,
-		Organization:    org,
-		Team:            team,
-		Members:         []MembershipEvidence{member, control},
-		MembersComplete: true,
+		ID:                   caseID,
+		Cohort:               cohort,
+		Credential:           credential,
+		Organization:         org,
+		Team:                 team,
+		Members:              []MembershipEvidence{member, control},
+		MembersComplete:      true,
+		RestrictedVisibility: boolPointer(false),
 		Targets: []TargetCase{{
 			Identity:           target,
 			TargetedStatus:     http.StatusOK,
@@ -419,7 +421,7 @@ func TestOfflineEligibilityRequiresCompleteDirectOrdinaryMembershipAndStandalone
 		{name: "non-canonical slug", mutate: func(s *Scenario) { s.Team.CanonicalSlug = "different-slug" }},
 		{name: "non-empty children", mutate: func(s *Scenario) { s.Team.Children = []int64{408000102} }},
 		{name: "incomplete membership pages", mutate: func(s *Scenario) { s.MembersComplete = false }},
-		{name: "restricted caller visibility", mutate: func(s *Scenario) { s.RestrictedVisibility = true }},
+		{name: "restricted caller visibility", mutate: func(s *Scenario) { s.RestrictedVisibility = boolPointer(true) }},
 		{name: "team belongs to another org", mutate: func(s *Scenario) { s.Team.OrganizationID++ }},
 		{name: "conflicting targeted read", mutate: func(s *Scenario) { s.Targets[0].TargetedMembership.Login = "different-login" }},
 		{name: "known external management", mutate: func(s *Scenario) { s.Team.ExternalManagement = "managed" }},
@@ -466,7 +468,7 @@ func TestVerifiedAbsenceRequiresCompleteConsistentReads(t *testing.T) {
 	}
 
 	empty := validManifest()
-	empty.Cases[0].Members = nil
+	empty.Cases[0].Members = []MembershipEvidence{}
 	empty.Cases[0].Targets[0].TargetedStatus = http.StatusNotFound
 	empty.Cases[0].Targets[0].TargetedMembership = nil
 	got, err = RunOffline(context.Background(), empty)
@@ -616,7 +618,7 @@ func addTwoExtraTargets(t *testing.T, scenario *Scenario) {
 	}
 	second.Revalidation = &RevalidationEvidence{
 		OrganizationID: scenario.Organization.ID, TeamID: scenario.Team.ID,
-		ParentID: observedParentID{id: scenario.Team.ParentID, present: true}, Children: append([]int64(nil), scenario.Team.Children...),
+		ParentID: observedParentID{id: scenario.Team.ParentID, present: true}, Children: append([]int64{}, scenario.Team.Children...),
 		ChildrenComplete: scenario.Team.ChildrenComplete, Membership: *second.TargetedMembership,
 	}
 	scenario.Targets = append(scenario.Targets, second)
@@ -631,7 +633,7 @@ func addTwoExtraTargets(t *testing.T, scenario *Scenario) {
 	}
 	third.Revalidation = &RevalidationEvidence{
 		OrganizationID: scenario.Organization.ID, TeamID: scenario.Team.ID,
-		ParentID: observedParentID{id: scenario.Team.ParentID, present: true}, Children: append([]int64(nil), scenario.Team.Children...),
+		ParentID: observedParentID{id: scenario.Team.ParentID, present: true}, Children: append([]int64{}, scenario.Team.Children...),
 		ChildrenComplete: scenario.Team.ChildrenComplete, Membership: *third.TargetedMembership,
 	}
 	scenario.Targets = append(scenario.Targets, third)
@@ -892,7 +894,7 @@ func TestImmediateRevalidationRejectsChangedIdentityHierarchyRoleOrOrigin(t *tes
 				OrganizationID:   s.Organization.ID,
 				TeamID:           s.Team.ID,
 				ParentID:         observedParentID{id: s.Team.ParentID, present: true},
-				Children:         append([]int64(nil), s.Team.Children...),
+				Children:         append([]int64{}, s.Team.Children...),
 				ChildrenComplete: s.Team.ChildrenComplete,
 				Membership:       member,
 			}
@@ -987,6 +989,76 @@ func TestMalformedManifestJSONIsRejected(t *testing.T) {
 	}
 	if _, err := DecodeManifest(strings.NewReader(`{"schema_version":1} {}`)); err == nil {
 		t.Fatal("DecodeManifest accepted trailing JSON")
+	}
+}
+
+func TestDecoderToRunnerRequiresExplicitVisibilityHierarchyAndMemberLists(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(map[string]any)
+	}{
+		{"restricted visibility omitted", func(c map[string]any) { delete(c, "restricted_visibility") }},
+		{"team parent omitted", func(c map[string]any) { delete(c["team"].(map[string]any), "parent_id") }},
+		{"team children omitted", func(c map[string]any) { delete(c["team"].(map[string]any), "children") }},
+		{"revalidation children omitted", func(c map[string]any) {
+			delete(c["targets"].([]any)[0].(map[string]any)["revalidation"].(map[string]any), "children")
+		}},
+		{"members omitted", func(c map[string]any) { delete(c, "members") }},
+		{"members null", func(c map[string]any) { c["members"] = nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := json.Marshal(validManifest())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var document map[string]any
+			if err := json.Unmarshal(data, &document); err != nil {
+				t.Fatal(err)
+			}
+			caseDoc := document["cases"].([]any)[0].(map[string]any)
+			tc.mutate(caseDoc)
+			// Make absence tempting: missing evidence must still stop before it.
+			target := caseDoc["targets"].([]any)[0].(map[string]any)
+			target["targeted_status"] = float64(http.StatusNotFound)
+			delete(target, "targeted_membership")
+			data, err = json.Marshal(document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest, err := DecodeManifest(bytes.NewReader(data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			report, err := RunOffline(context.Background(), manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := caseResult(t, report, string(CohortAppAll))
+			if result.Status != StatusUnresolved || result.DeleteRequests != 0 || result.RestoreRequests != 0 {
+				t.Fatalf("result = %#v, want unresolved with no simulated writes", result)
+			}
+		})
+	}
+
+	// Explicit empty arrays and an explicit false visibility value remain usable.
+	empty := validManifest()
+	empty.Cases[0].Members = []MembershipEvidence{}
+	empty.Cases[0].Targets[0].TargetedStatus = http.StatusNotFound
+	empty.Cases[0].Targets[0].TargetedMembership = nil
+	data, err := json.Marshal(empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := DecodeManifest(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := RunOffline(context.Background(), manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := caseResult(t, report, string(CohortAppAll)); result.Status != StatusSatisfiedAbsent || result.DeleteRequests != 0 {
+		t.Fatalf("explicit empty lists result = %#v, want satisfied absence", result)
 	}
 }
 

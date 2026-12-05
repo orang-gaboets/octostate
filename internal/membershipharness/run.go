@@ -317,7 +317,13 @@ func validateOrganizationAndTeam(manifest Manifest, scenario Scenario) (CaseStat
 	if scenario.Team.OrganizationID != scenario.Organization.ID || scenario.Team.ID <= 0 || scenario.Team.CanonicalSlug != scenario.Team.Slug {
 		return StatusIneligible, "team_identity_mismatch"
 	}
-	if !scenario.Team.ParentFieldPresent || !scenario.Team.ChildrenComplete || !scenario.MembersComplete || scenario.RestrictedVisibility {
+	if !scenario.Team.ParentFieldPresent || !scenario.Team.parentIDPresent || scenario.Team.Children == nil || !scenario.Team.ChildrenComplete || !scenario.MembersComplete || scenario.RestrictedVisibility == nil {
+		return StatusUnresolved, "team_or_membership_visibility_incomplete"
+	}
+	if *scenario.RestrictedVisibility {
+		return StatusUnresolved, "team_or_membership_visibility_incomplete"
+	}
+	if scenario.Members == nil {
 		return StatusUnresolved, "team_or_membership_visibility_incomplete"
 	}
 	if scenario.Team.ParentID != nil || len(scenario.Team.Children) != 0 {
@@ -535,7 +541,7 @@ func validateRevalidation(scenario Scenario, target TargetCase) string {
 		return "revalidation_identity_changed"
 	}
 	r := target.Revalidation
-	if !r.ChildrenComplete || r.OrganizationID != scenario.Organization.ID || r.TeamID != scenario.Team.ID || !r.ParentID.present || !reflect.DeepEqual(r.ParentID.id, scenario.Team.ParentID) ||
+	if !r.ChildrenComplete || r.Children == nil || r.OrganizationID != scenario.Organization.ID || r.TeamID != scenario.Team.ID || !r.ParentID.present || !reflect.DeepEqual(r.ParentID.id, scenario.Team.ParentID) ||
 		r.ChildrenComplete != scenario.Team.ChildrenComplete || !sameIDs(r.Children, scenario.Team.Children) {
 		return "revalidation_hierarchy_changed"
 	}

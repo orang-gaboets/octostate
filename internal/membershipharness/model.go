@@ -91,7 +91,7 @@ type Scenario struct {
 	Team                 TeamEvidence         `json:"team"`
 	Members              []MembershipEvidence `json:"members"`
 	MembersComplete      bool                 `json:"members_complete"`
-	RestrictedVisibility bool                 `json:"restricted_visibility"`
+	RestrictedVisibility *bool                `json:"restricted_visibility"`
 	Targets              []TargetCase         `json:"targets"`
 	fault                fault
 }
@@ -149,16 +149,33 @@ type OrganizationEvidence struct {
 
 // TeamEvidence records team identity, hierarchy, visibility, and management.
 type TeamEvidence struct {
-	ID                 int64   `json:"id"`
-	OrganizationID     int64   `json:"organization_id"`
-	Slug               string  `json:"slug"`
-	CanonicalSlug      string  `json:"canonical_slug"`
-	ParentFieldPresent bool    `json:"parent_field_present"`
-	ParentID           *int64  `json:"parent_id"`
+	ID                 int64  `json:"id"`
+	OrganizationID     int64  `json:"organization_id"`
+	Slug               string `json:"slug"`
+	CanonicalSlug      string `json:"canonical_slug"`
+	ParentFieldPresent bool   `json:"parent_field_present"`
+	ParentID           *int64 `json:"parent_id"`
+	parentIDPresent    bool
 	Children           []int64 `json:"children"`
 	ChildrenComplete   bool    `json:"children_complete"`
 	Privacy            string  `json:"privacy"`
 	ExternalManagement string  `json:"external_management"`
+}
+
+// UnmarshalJSON records whether the parent_id property was explicitly supplied.
+func (t *TeamEvidence) UnmarshalJSON(data []byte) error {
+	type plain TeamEvidence
+	var decoded plain
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	*t = TeamEvidence(decoded)
+	_, t.parentIDPresent = fields["parent_id"]
+	return nil
 }
 
 // TargetIdentity pins the numeric GitHub user ID and login together.
@@ -196,6 +213,17 @@ type RevalidationEvidence struct {
 	Children         []int64            `json:"children"`
 	ChildrenComplete bool               `json:"children_complete"`
 	Membership       MembershipEvidence `json:"membership"`
+}
+
+// UnmarshalJSON decodes the immediate revalidation evidence fields.
+func (r *RevalidationEvidence) UnmarshalJSON(data []byte) error {
+	type plain RevalidationEvidence
+	var decoded plain
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*r = RevalidationEvidence(decoded)
+	return nil
 }
 
 // observedParentID distinguishes an explicit null (a standalone team) from
