@@ -53,7 +53,7 @@ func runScenario(ctx context.Context, manifest Manifest, scenario Scenario) Case
 		result.Reason = "offline_transport_unavailable"
 		return result
 	}
-	removed, ok := executeDeletes(ctx, client, scenario, targets, decisions, transport, &result)
+	removed, ok := executeDeletes(ctx, client, manifest, scenario, targets, decisions, transport, &result)
 	if !ok {
 		return result
 	}
@@ -123,7 +123,7 @@ func validateBatch(manifest Manifest, scenario Scenario, targets []TargetCase, d
 	return statusEligible, ""
 }
 
-func executeDeletes(ctx context.Context, client *http.Client, scenario Scenario, targets []TargetCase, decisions []CaseStatus, transport *offlineTransport, result *CaseResult) ([]int, bool) {
+func executeDeletes(ctx context.Context, client *http.Client, manifest Manifest, scenario Scenario, targets []TargetCase, decisions []CaseStatus, transport *offlineTransport, result *CaseResult) ([]int, bool) {
 	removed := make([]int, 0, len(targets))
 	for i, target := range targets {
 		if decisions[i] == StatusSatisfiedAbsent {
@@ -157,6 +157,9 @@ func executeDeletes(ctx context.Context, client *http.Client, scenario Scenario,
 		}
 		removed = append(removed, i)
 		result.Targets[i].Status = TargetCompleted
+		if !verifyRemoval(manifest, scenario, targets, removed, transport, result) {
+			return removed, false
+		}
 	}
 	return removed, true
 }

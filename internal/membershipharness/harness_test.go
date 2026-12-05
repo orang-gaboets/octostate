@@ -694,6 +694,25 @@ func TestControlMembershipIsRequiredForMutationAndVerifiedAfterward(t *testing.T
 			t.Fatalf("result = %#v, want uncertain control change, one DELETE, and no reset", result)
 		}
 	})
+
+	t.Run("control change stops later removals", func(t *testing.T) {
+		manifest := validManifest()
+		scenario := &manifest.Cases[0]
+		addTwoExtraTargets(t, scenario)
+		scenario.fault = faultControlChanged
+
+		report, err := RunOffline(context.Background(), manifest)
+		if err != nil {
+			t.Fatalf("RunOffline returned error: %v", err)
+		}
+		result := caseResult(t, report, string(CohortAppAll))
+		if result.Status != StatusUncertain || result.Reason != "control_state_changed" || result.DeleteRequests != 1 || result.RestoreRequests != 0 || result.ControlsUnchanged {
+			t.Fatalf("result = %#v, want control change after exactly one DELETE", result)
+		}
+		if result.Targets[0].Status != TargetCompleted || result.Targets[1].Status != TargetUnattempted || result.Targets[2].Status != TargetUnattempted {
+			t.Fatalf("target outcomes = %#v, want first completed and later targets unattempted", result.Targets)
+		}
+	})
 }
 
 func TestResetFailuresAreReportedWithoutRetry(t *testing.T) {
