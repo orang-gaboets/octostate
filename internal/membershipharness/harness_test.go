@@ -432,6 +432,10 @@ func TestVerifiedOrganizationOwnerIsAnEligiblePATActor(t *testing.T) {
 		wantStatus CaseStatus
 	}{
 		{name: "verified team role", wantStatus: StatusSimulatedPass},
+		{name: "unknown verified team role", mutate: func(s *Scenario) {
+			s.Credential.PAT.TeamRole = "unknown"
+			s.Members[2].TeamRole = "unknown"
+		}, wantStatus: StatusUnresolved},
 		{name: "no team role or listed actor", mutate: func(s *Scenario) {
 			s.Credential.PAT.TeamRoleVerified = false
 			s.Credential.PAT.TeamID = 0
@@ -489,6 +493,10 @@ func TestPATMaintainerMembershipConflictsPreserveAppCohortResults(t *testing.T) 
 		{name: "missing from complete member list", mutate: func(s *Scenario) { s.Members = s.Members[:2] }},
 		{name: "listed with wrong role", mutate: func(s *Scenario) { s.Members[2].TeamRole = "member" }},
 		{name: "listed with inactive team membership", mutate: func(s *Scenario) { s.Members[2].TeamState = "pending" }},
+		{name: "unknown verified team role", mutate: func(s *Scenario) {
+			s.Credential.PAT.TeamRole = "unknown"
+			s.Members[2].TeamRole = "unknown"
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			manifest := validManifest()
@@ -742,6 +750,15 @@ func TestVerifiedAbsenceRequiresCompleteConsistentReads(t *testing.T) {
 	s.Members = s.Members[1:]
 	s.Targets[0].TargetedStatus = http.StatusNotFound
 	s.Targets[0].TargetedMembership = nil
+	stale, err := RunOffline(context.Background(), m)
+	if err != nil {
+		t.Fatalf("RunOffline returned error: %v", err)
+	}
+	if result := caseResult(t, stale, string(CohortAppAll)); result.Status != StatusUnresolved || result.DeleteRequests != 0 || result.RestoreRequests != 0 {
+		t.Errorf("contradicted absence result = %#v, want unresolved and no writes", result)
+	}
+
+	s.Targets[0].Revalidation = nil
 	got, err := RunOffline(context.Background(), m)
 	if err != nil {
 		t.Fatalf("RunOffline returned error: %v", err)
@@ -765,6 +782,7 @@ func TestVerifiedAbsenceRequiresCompleteConsistentReads(t *testing.T) {
 	empty.Cases[0].Members = []MembershipEvidence{}
 	empty.Cases[0].Targets[0].TargetedStatus = http.StatusNotFound
 	empty.Cases[0].Targets[0].TargetedMembership = nil
+	empty.Cases[0].Targets[0].Revalidation = nil
 	got, err = RunOffline(context.Background(), empty)
 	if err != nil {
 		t.Fatalf("RunOffline returned error for complete empty listing: %v", err)
@@ -839,6 +857,33 @@ func TestControlMembershipIsRequiredForMutationAndVerifiedAfterward(t *testing.T
 			t.Fatalf("result = %#v, want missing control and no DELETE", result)
 		}
 	})
+
+	for _, tc := range []struct {
+		name   string
+		mutate func(*MembershipEvidence)
+	}{
+		{name: "identity-only control", mutate: func(control *MembershipEvidence) {
+			*control = MembershipEvidence{UserID: control.UserID, Login: control.Login}
+		}},
+		{name: "inactive control organization membership", mutate: func(control *MembershipEvidence) { control.OrganizationState = "suspended" }},
+		{name: "inactive control team membership", mutate: func(control *MembershipEvidence) { control.TeamState = "pending" }},
+		{name: "unknown control organization role", mutate: func(control *MembershipEvidence) { control.OrganizationRole = "unknown" }},
+		{name: "unknown control team role", mutate: func(control *MembershipEvidence) { control.TeamRole = "unknown" }},
+		{name: "unknown control membership origin", mutate: func(control *MembershipEvidence) { control.Inherited = nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := validManifest()
+			tc.mutate(&manifest.Cases[0].Members[1])
+			report, err := RunOffline(context.Background(), manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := caseResult(t, report, string(CohortAppAll))
+			if result.Status != StatusUnresolved || result.ControlsUnchanged || result.DeleteRequests != 0 || result.RestoreRequests != 0 {
+				t.Fatalf("result = %#v, want unresolved control and zero writes", result)
+			}
+		})
+	}
 
 	t.Run("member control changes during removal", func(t *testing.T) {
 		manifest := validManifest()
@@ -1149,6 +1194,35 @@ func TestPreflightValidatesWholeBatchBeforeFirstMutationAndStopsAtFirstUncertain
 	}
 }
 
+func TestContradictedAbsencePreventsAllBatchWrites(t *testing.T) {
+	manifest := validManifest()
+	scenario := scenarioByCohort(t, &manifest, CohortAppAll)
+	addTwoExtraTargets(t, scenario)
+	last := &scenario.Targets[2]
+	last.TargetedStatus = http.StatusNotFound
+	last.TargetedMembership = nil
+	scenario.Members = slices.DeleteFunc(scenario.Members, func(member MembershipEvidence) bool { return member.UserID == last.Identity.ID })
+
+	report, err := RunOffline(context.Background(), manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := caseResult(t, report, string(CohortAppAll))
+	if result.Status != StatusUnresolved || result.DeleteRequests != 0 || result.RestoreRequests != 0 {
+		t.Fatalf("result = %#v, want unresolved and zero batch writes", result)
+	}
+	for _, target := range result.Targets {
+		if target.Status != TargetUnattempted || target.ResetStatus != TargetUnattempted {
+			t.Errorf("target = %#v, want unattempted removal and restore", target)
+		}
+	}
+	for _, cohort := range []CredentialCohort{CohortAppSelected, CohortClassicPAT} {
+		if other := caseResult(t, report, string(cohort)); other.Status != StatusSimulatedPass {
+			t.Errorf("other cohort = %#v, want independent simulated pass", other)
+		}
+	}
+}
+
 func TestDeleteFailurePreservesLaterVerifiedAbsence(t *testing.T) {
 	for _, tc := range []struct {
 		fault       fault
@@ -1165,6 +1239,7 @@ func TestDeleteFailurePreservesLaterVerifiedAbsence(t *testing.T) {
 			last := &s.Targets[2]
 			last.TargetedStatus = http.StatusNotFound
 			last.TargetedMembership = nil
+			last.Revalidation = nil
 			s.Members = slices.DeleteFunc(s.Members, func(member MembershipEvidence) bool { return member.UserID == last.Identity.ID })
 			s.fault = tc.fault
 			report, err := RunOffline(context.Background(), m)
@@ -1417,22 +1492,23 @@ func TestDecodeManifestRejectsUnknownFieldsInCustomEvidence(t *testing.T) {
 
 func TestDecoderToRunnerRequiresExplicitVisibilityHierarchyAndMemberLists(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		mutate func(map[string]any)
+		name              string
+		mutate            func(map[string]any)
+		keepTargetPresent bool
 	}{
-		{"restricted visibility omitted", func(c map[string]any) { delete(c, "restricted_visibility") }},
-		{"restricted visibility null", func(c map[string]any) { c["restricted_visibility"] = nil }},
-		{"team parent omitted", func(c map[string]any) { delete(c["team"].(map[string]any), "parent_id") }},
-		{"team children omitted", func(c map[string]any) { delete(c["team"].(map[string]any), "children") }},
-		{"team children null", func(c map[string]any) { c["team"].(map[string]any)["children"] = nil }},
-		{"revalidation children omitted", func(c map[string]any) {
+		{name: "restricted visibility omitted", mutate: func(c map[string]any) { delete(c, "restricted_visibility") }},
+		{name: "restricted visibility null", mutate: func(c map[string]any) { c["restricted_visibility"] = nil }},
+		{name: "team parent omitted", mutate: func(c map[string]any) { delete(c["team"].(map[string]any), "parent_id") }},
+		{name: "team children omitted", mutate: func(c map[string]any) { delete(c["team"].(map[string]any), "children") }},
+		{name: "team children null", mutate: func(c map[string]any) { c["team"].(map[string]any)["children"] = nil }},
+		{name: "revalidation children omitted", keepTargetPresent: true, mutate: func(c map[string]any) {
 			delete(c["targets"].([]any)[0].(map[string]any)["revalidation"].(map[string]any), "children")
 		}},
-		{"revalidation children null", func(c map[string]any) {
+		{name: "revalidation children null", keepTargetPresent: true, mutate: func(c map[string]any) {
 			c["targets"].([]any)[0].(map[string]any)["revalidation"].(map[string]any)["children"] = nil
 		}},
-		{"members omitted", func(c map[string]any) { delete(c, "members") }},
-		{"members null", func(c map[string]any) { c["members"] = nil }},
+		{name: "members omitted", mutate: func(c map[string]any) { delete(c, "members") }},
+		{name: "members null", mutate: func(c map[string]any) { c["members"] = nil }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data, err := json.Marshal(validManifest())
@@ -1445,10 +1521,16 @@ func TestDecoderToRunnerRequiresExplicitVisibilityHierarchyAndMemberLists(t *tes
 			}
 			caseDoc := document["cases"].([]any)[0].(map[string]any)
 			tc.mutate(caseDoc)
-			// Make absence tempting: missing evidence must still stop before it.
-			target := caseDoc["targets"].([]any)[0].(map[string]any)
-			target["targeted_status"] = float64(http.StatusNotFound)
-			delete(target, "targeted_membership")
+			if !tc.keepTargetPresent {
+				// Missing evidence must also prevent an absence decision.
+				target := caseDoc["targets"].([]any)[0].(map[string]any)
+				target["targeted_status"] = float64(http.StatusNotFound)
+				delete(target, "targeted_membership")
+				delete(target, "revalidation")
+				if members, ok := caseDoc["members"].([]any); ok {
+					caseDoc["members"] = members[1:]
+				}
+			}
 			data, err = json.Marshal(document)
 			if err != nil {
 				t.Fatal(err)
@@ -1473,6 +1555,7 @@ func TestDecoderToRunnerRequiresExplicitVisibilityHierarchyAndMemberLists(t *tes
 	empty.Cases[0].Members = []MembershipEvidence{}
 	empty.Cases[0].Targets[0].TargetedStatus = http.StatusNotFound
 	empty.Cases[0].Targets[0].TargetedMembership = nil
+	empty.Cases[0].Targets[0].Revalidation = nil
 	data, err := json.Marshal(empty)
 	if err != nil {
 		t.Fatal(err)

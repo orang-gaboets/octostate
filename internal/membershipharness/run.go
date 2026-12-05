@@ -67,7 +67,7 @@ func runScenario(ctx context.Context, manifest Manifest, scenario Scenario) Case
 }
 
 func preflightScenario(manifest Manifest, scenario Scenario) (CaseResult, []TargetCase, []CaseStatus, bool, bool) {
-	result := CaseResult{ID: scenario.ID, Cohort: scenario.Cohort, Status: StatusUnresolved, ControlsUnchanged: true}
+	result := CaseResult{ID: scenario.ID, Cohort: scenario.Cohort, Status: StatusUnresolved, ControlsUnchanged: hasControlMembership(scenario)}
 	targets := append([]TargetCase(nil), scenario.Targets...)
 	sort.Slice(targets, func(i, j int) bool { return targets[i].Identity.ID < targets[j].Identity.ID })
 	result.Targets = make([]TargetResult, len(targets))
@@ -96,6 +96,9 @@ func preflightScenario(manifest Manifest, scenario Scenario) (CaseResult, []Targ
 	if allAbsent {
 		result.Status = StatusSatisfiedAbsent
 		result.RepeatNoop = true
+	} else if !result.ControlsUnchanged {
+		result.Reason = "control_membership_missing"
+		return result, targets, decisions, false, false
 	}
 	return result, targets, decisions, allAbsent, true
 }
@@ -296,7 +299,7 @@ func preflightTarget(manifest Manifest, scenario Scenario, target TargetCase) (C
 	}
 	listed, matches := listedMembership(scenario, target.Identity)
 	if matches == 0 {
-		if target.TargetedStatus == http.StatusNotFound && target.TargetedMembership == nil {
+		if target.TargetedStatus == http.StatusNotFound && target.TargetedMembership == nil && target.Revalidation == nil {
 			return StatusSatisfiedAbsent, ""
 		}
 		return StatusUnresolved, "membership_absence_unverified"
@@ -307,9 +310,6 @@ func preflightTarget(manifest Manifest, scenario Scenario, target TargetCase) (C
 	if !reflect.DeepEqual(*listed, *target.TargetedMembership) || listed.UserID != target.Identity.ID || !strings.EqualFold(listed.Login, target.Identity.Login) {
 		return StatusUnresolved, "membership_reads_conflict"
 	}
-	if !hasControlMembership(scenario) {
-		return StatusUnresolved, "control_membership_missing"
-	}
 	return validateDirectMembership(*listed)
 }
 
@@ -317,6 +317,13 @@ func validatePATActorMembership(scenario Scenario) (CaseStatus, string) {
 	pat := scenario.Credential.PAT
 	if scenario.Cohort != CohortClassicPAT || pat == nil {
 		return statusEligible, ""
+	}
+	if pat.TeamRoleVerified && !knownTeamRole(pat.TeamRole) {
+		return StatusUnresolved, "pat_actor_team_role_unknown"
+	}
+	teamMaintainer := pat.TeamRoleVerified && pat.TeamRole == "maintainer"
+	if !pat.OrganizationRoleVerified || !knownOrganizationRole(pat.OrganizationRole) || (pat.OrganizationRole != "owner" && !teamMaintainer) {
+		return StatusIneligible, "pat_actor_role_unverified"
 	}
 	actor, found := memberByID(scenario.Members, pat.ActorID)
 	if !found {
@@ -336,7 +343,7 @@ func validatePATActorMembership(scenario Scenario) (CaseStatus, string) {
 	default:
 		return StatusUnresolved, "pat_actor_organization_membership_state_unknown"
 	}
-	if pat.TeamRoleVerified && pat.TeamRole == "maintainer" && actor.TeamState != "active" {
+	if teamMaintainer && actor.TeamState != "active" {
 		return StatusUnresolved, "pat_actor_membership_unverified"
 	}
 	return statusEligible, ""
@@ -388,7 +395,9 @@ func validateOrganizationAndTeam(manifest Manifest, scenario Scenario) (CaseStat
 
 func hasControlMembership(scenario Scenario) bool {
 	for _, member := range scenario.Members {
-		if !isTarget(scenario, member.UserID) {
+		if member.OrganizationState == "active" && member.TeamState == "active" &&
+			knownOrganizationRole(member.OrganizationRole) && knownTeamRole(member.TeamRole) &&
+			member.Inherited != nil && !isTarget(scenario, member.UserID) {
 			return true
 		}
 	}
@@ -421,10 +430,10 @@ func validateDirectMembership(listed MembershipEvidence) (CaseStatus, string) {
 	if !knownMembershipState(listed.OrganizationState, "pending", "suspended") || !knownMembershipState(listed.TeamState, "pending", "suspended") {
 		return StatusUnresolved, "membership_state_unknown"
 	}
-	if listed.OrganizationRole != "member" && listed.OrganizationRole != "owner" {
+	if !knownOrganizationRole(listed.OrganizationRole) {
 		return StatusUnresolved, "organization_role_unknown"
 	}
-	if listed.TeamRole != "member" && listed.TeamRole != "maintainer" {
+	if !knownTeamRole(listed.TeamRole) {
 		return StatusUnresolved, "team_role_unknown"
 	}
 	if listed.OrganizationState != "active" || listed.OrganizationRole != "member" || listed.TeamState != "active" || listed.TeamRole != "member" {
@@ -449,6 +458,14 @@ func knownMembershipState(state string, disqualifying ...string) bool {
 		}
 	}
 	return false
+}
+
+func knownOrganizationRole(role string) bool {
+	return role == "member" || role == "owner"
+}
+
+func knownTeamRole(role string) bool {
+	return role == "member" || role == "maintainer"
 }
 
 func validateCredential(scenario Scenario, target TargetCase, now time.Time) string {
@@ -538,12 +555,6 @@ func validatePATCredential(scenario Scenario, deadline time.Time) string {
 	}
 	if pat.TeamRoleVerified && pat.TeamID != scenario.Team.ID {
 		return "pat_team_identity_mismatch"
-	}
-	organizationRoleVerified := pat.OrganizationRoleVerified && (pat.OrganizationRole == "member" || pat.OrganizationRole == "owner")
-	organizationOwner := organizationRoleVerified && pat.OrganizationRole == "owner"
-	teamMaintainer := pat.TeamRoleVerified && pat.TeamRole == "maintainer"
-	if !organizationRoleVerified || (!organizationOwner && !teamMaintainer) {
-		return "pat_actor_role_unverified"
 	}
 	if pat.SSORequired == nil || pat.SSOAuthorized == nil {
 		return "pat_sso_evidence_missing"
@@ -641,6 +652,8 @@ func scenarioAfterRemoval(scenario Scenario, targets []TargetCase, targetPresent
 			if target.Identity.ID == post.Targets[i].Identity.ID && !targetPresent[target.Identity.ID] {
 				post.Targets[i].TargetedStatus = http.StatusNotFound
 				post.Targets[i].TargetedMembership = nil
+				// Revalidation describes membership before the simulated removal.
+				post.Targets[i].Revalidation = nil
 			}
 		}
 	}
