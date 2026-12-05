@@ -288,6 +288,9 @@ func preflightTarget(manifest Manifest, scenario Scenario, target TargetCase) (C
 	if reason := validateCredential(scenario, target, manifest.EvaluationTime); reason != "" {
 		return StatusIneligible, reason
 	}
+	if reason := validatePATActorRoles(scenario); reason != "" {
+		return StatusUnresolved, reason
+	}
 	if reason := validateAuthorization(manifest, scenario, target, target.Authorization, "remove"); reason != "" {
 		return StatusIneligible, reason
 	}
@@ -308,6 +311,31 @@ func preflightTarget(manifest Manifest, scenario Scenario, target TargetCase) (C
 		return StatusUnresolved, "control_membership_missing"
 	}
 	return validateDirectMembership(*listed)
+}
+
+func validatePATActorRoles(scenario Scenario) string {
+	pat := scenario.Credential.PAT
+	if scenario.Cohort != CohortClassicPAT || pat == nil {
+		return ""
+	}
+	var actor *MembershipEvidence
+	for i := range scenario.Members {
+		if scenario.Members[i].UserID == pat.ActorID {
+			actor = &scenario.Members[i]
+			break
+		}
+	}
+	if pat.TeamRoleVerified && actor == nil {
+		return "pat_actor_membership_unverified"
+	}
+	if actor == nil {
+		return ""
+	}
+	if (pat.OrganizationRoleVerified && pat.OrganizationRole != actor.OrganizationRole) ||
+		(pat.TeamRoleVerified && pat.TeamRole != actor.TeamRole) {
+		return "pat_actor_role_conflict"
+	}
+	return ""
 }
 
 func validateOrganizationAndTeam(manifest Manifest, scenario Scenario) (CaseStatus, string) {

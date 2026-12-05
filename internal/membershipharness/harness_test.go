@@ -429,9 +429,21 @@ func TestOfflineEligibilityRejectsInvalidSelectedRepositoryIDs(t *testing.T) {
 
 func TestVerifiedOrganizationOwnerIsAnEligiblePATActor(t *testing.T) {
 	manifest := validManifest()
-	pat := scenarioByCohort(t, &manifest, CohortClassicPAT).Credential.PAT
+	scenario := scenarioByCohort(t, &manifest, CohortClassicPAT)
+	pat := scenario.Credential.PAT
 	pat.OrganizationRole = "owner"
 	pat.TeamRole = "member"
+	actorFound := false
+	for i := range scenario.Members {
+		if scenario.Members[i].UserID == pat.ActorID {
+			scenario.Members[i].OrganizationRole = "owner"
+			scenario.Members[i].TeamRole = "member"
+			actorFound = true
+		}
+	}
+	if !actorFound {
+		t.Fatal("PAT actor membership missing")
+	}
 	report, err := RunOffline(context.Background(), manifest)
 	if err != nil {
 		t.Fatalf("RunOffline returned error: %v", err)
@@ -439,6 +451,36 @@ func TestVerifiedOrganizationOwnerIsAnEligiblePATActor(t *testing.T) {
 	result := caseResult(t, report, string(CohortClassicPAT))
 	if result.Status != StatusSimulatedPass || !result.Restored {
 		t.Fatalf("verified owner PAT result = %#v, want simulated pass", result)
+	}
+}
+
+func TestVerifiedPATActorRoleConflictsAreUnresolvedBeforeMutations(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*Scenario)
+	}{
+		{name: "organization role", mutate: func(s *Scenario) {
+			s.Credential.PAT.OrganizationRole = "owner"
+		}},
+		{name: "verified team role", mutate: func(s *Scenario) {
+			s.Credential.PAT.OrganizationRole = "owner"
+			s.Credential.PAT.TeamRole = "member"
+			s.Credential.PAT.TeamRoleVerified = true
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := validManifest()
+			scenario := scenarioByCohort(t, &manifest, CohortClassicPAT)
+			tc.mutate(scenario)
+			report, err := RunOffline(context.Background(), manifest)
+			if err != nil {
+				t.Fatalf("RunOffline returned error: %v", err)
+			}
+			result := caseResult(t, report, string(CohortClassicPAT))
+			if result.Status != StatusUnresolved || result.DeleteRequests != 0 || result.RestoreRequests != 0 {
+				t.Fatalf("result = %#v, want unresolved with zero simulated DELETE/restore requests", result)
+			}
+		})
 	}
 }
 
