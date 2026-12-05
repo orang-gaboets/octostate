@@ -21,7 +21,9 @@ The manifest is evidence for exercising the harness. Its synthetic approval
 receipts are not real approvals, and its credential fields do not contain
 tokens, keys, or secret values. Do not copy production or #247 evidence into
 this fixture. The parser rejects unknown fields, including unrecognized
-credential fields.
+credential fields. It requires synthetic identifiers for App and PAT
+`token_ref` and `execution_token_ref` fields and for both removal and reset
+authorization `credential_ref` fields.
 
 ## Run the offline fixture
 

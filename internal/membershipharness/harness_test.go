@@ -221,6 +221,39 @@ func TestDecodeManifestRejectsTokenLikeCaseIDWithoutDisclosure(t *testing.T) {
 	}
 }
 
+func TestDecodeManifestRejectsTokenLikeCredentialReferencesWithoutDisclosure(t *testing.T) {
+	const tokenLikeRef = "ghp_123456789012345678901234567890123456"
+	for _, tc := range []struct {
+		name   string
+		mutate func(*Manifest)
+	}{
+		{name: "App token_ref", mutate: func(m *Manifest) { m.Cases[0].Credential.App.TokenRef = tokenLikeRef }},
+		{name: "App execution_token_ref", mutate: func(m *Manifest) { m.Cases[0].Credential.App.ExecutionTokenRef = tokenLikeRef }},
+		{name: "PAT token_ref", mutate: func(m *Manifest) { m.Cases[2].Credential.PAT.TokenRef = tokenLikeRef }},
+		{name: "PAT execution_token_ref", mutate: func(m *Manifest) { m.Cases[2].Credential.PAT.ExecutionTokenRef = tokenLikeRef }},
+		{name: "removal credential_ref", mutate: func(m *Manifest) { m.Cases[0].Targets[0].Authorization.CredentialRef = tokenLikeRef }},
+		{name: "reset credential_ref", mutate: func(m *Manifest) { m.Cases[0].Targets[0].ResetAuthorization.CredentialRef = tokenLikeRef }},
+		{name: "reset credential_ref without authorization ID", mutate: func(m *Manifest) {
+			m.Cases[0].Targets[0].ResetAuthorization.ID = ""
+			m.Cases[0].Targets[0].ResetAuthorization.CredentialRef = tokenLikeRef
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := validManifest()
+			tc.mutate(&manifest)
+			data, err := json.Marshal(manifest)
+			if err != nil {
+				t.Fatalf("marshal fixture: %v", err)
+			}
+			if _, err := DecodeManifest(strings.NewReader(string(data))); err == nil {
+				t.Fatal("DecodeManifest accepted a token-like credential reference")
+			} else if strings.Contains(err.Error(), tokenLikeRef) {
+				t.Error("DecodeManifest error disclosed the credential reference")
+			}
+		})
+	}
+}
+
 func TestRunOfflineRejectsInvalidManifestBeforeRunningCases(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
