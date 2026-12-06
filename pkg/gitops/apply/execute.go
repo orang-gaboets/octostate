@@ -87,6 +87,9 @@ type Result struct {
 	Executed                  []gitopsplan.Action `json:"executed_actions"`
 	SkippedDrift              []gitopsplan.Action `json:"skipped_actions"`
 	UnresolvedTeamMemberships []state.TeamMember  `json:"unresolved_team_memberships"`
+	// MembershipStates lists the state GitHub returned for each executed
+	// membership write that reported one, in plan order.
+	MembershipStates []ExecutedMembershipState `json:"membership_states,omitempty"`
 }
 
 // Normalize initializes nil slices while preserving execution order.
@@ -202,6 +205,7 @@ func Execute(ctx context.Context, opt Options) (*Result, error) {
 	}
 
 	ghlogging.Debugf(ctx, "apply completed for %s: executed=%d skipped=%d", ghlogging.SafeField(result.Organization), len(result.Executed), len(result.SkippedDrift))
+	result.MembershipStates = executor.tracker.membershipStates()
 	result.Normalize()
 	return result, nil
 }

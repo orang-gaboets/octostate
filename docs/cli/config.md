@@ -423,6 +423,18 @@ Live apply output fields:
 - `data.executed_actions`
 - `data.skipped_actions`
 - `data.unresolved_team_memberships`
+- `data.membership_states` (omitted when empty)
+
+`data.membership_states` lists, in plan order, the membership `state` GitHub
+returned from each executed organization or team membership write. Each entry
+has `plan_index`, `resource_type`, `resource_id` (formatted like an execution
+report `resource_id`) and `state`, which is `active` or `pending`. A write
+whose response carries no recognized state has no entry. Apply makes no extra
+requests to get this state.
+
+A `pending` membership is a successful write that has not converged: the user
+has not accepted the invitation yet. Apply still succeeds and the exit status
+is unchanged.
 
 When live execution stops after the apply result has been initialized, the
 command writes a `status: "failure"` JSON envelope to stdout and exits with
@@ -438,6 +450,10 @@ matching ID is available or the resource type or operation is unknown. Any
 operation; control characters are escaped. Other recognized IDs, including
 usernames and numeric invitation user IDs, remain visible to correlate partial
 execution with the current plan.
+
+An execution report action outcome also has `observed_state` (`active` or
+`pending`) when its membership write completed and GitHub returned that state.
+The field is omitted otherwise, including for the failed action.
 
 `execution_report.failure_cause` contains one stable, safe category:
 `unauthorized`, `forbidden`, `not_found`, `validation_failed`,

@@ -62,6 +62,32 @@ type ActionOutcome struct {
 	Status         ActionOutcomeStatus           `json:"status"`
 	ConfirmedSteps []string                      `json:"confirmed_steps"`
 	UncertainStep  string                        `json:"uncertain_step,omitempty"`
+	// ObservedState is the membership state GitHub returned from a successful
+	// membership write. It is empty for other actions, failed writes, and
+	// responses without a recognized state.
+	ObservedState ObservedMembershipState `json:"observed_state,omitempty"`
+}
+
+// ObservedMembershipState is the membership state GitHub returned from an
+// organization or team membership write. A pending membership is a
+// successful write that has not converged: the user has not accepted yet.
+type ObservedMembershipState string
+
+const (
+	// ObservedMembershipStateActive indicates the membership is in effect.
+	ObservedMembershipStateActive ObservedMembershipState = "active"
+	// ObservedMembershipStatePending indicates the membership awaits the
+	// user's acceptance.
+	ObservedMembershipStatePending ObservedMembershipState = "pending"
+)
+
+// ExecutedMembershipState reports the state GitHub returned for one executed
+// membership action. PlanIndex and ResourceID follow ActionOutcome.
+type ExecutedMembershipState struct {
+	PlanIndex    int                           `json:"plan_index"`
+	ResourceType gitopsplan.ActionResourceType `json:"resource_type"`
+	ResourceID   string                        `json:"resource_id"`
+	State        ObservedMembershipState       `json:"state"`
 }
 
 // ExecutionReport gives callers safe recovery information after execution
@@ -168,6 +194,37 @@ func (t *executionTracker) mutate(ctx context.Context, step string, call func() 
 	}
 	outcome.ConfirmedSteps = append(outcome.ConfirmedSteps, step)
 	return nil
+}
+
+// observeMembership records the state a successful membership write returned
+// for the current action. Unrecognized or missing states are left empty.
+func (t *executionTracker) observeMembership(membership *gh.Membership) {
+	if t == nil || t.current < 0 || t.current >= len(t.outcomes) {
+		return
+	}
+	switch state := ObservedMembershipState(membership.GetState()); state {
+	case ObservedMembershipStateActive, ObservedMembershipStatePending:
+		t.outcomes[t.current].ObservedState = state
+	}
+}
+
+// membershipStates lists the observed membership states in plan order.
+func (t *executionTracker) membershipStates() []ExecutedMembershipState {
+	if t == nil {
+		return nil
+	}
+	var states []ExecutedMembershipState
+	for _, outcome := range t.outcomes {
+		if outcome.ObservedState != "" {
+			states = append(states, ExecutedMembershipState{
+				PlanIndex:    outcome.PlanIndex,
+				ResourceType: outcome.ResourceType,
+				ResourceID:   outcome.ResourceID,
+				State:        outcome.ObservedState,
+			})
+		}
+	}
+	return states
 }
 
 func (t *executionTracker) report(failedIndex int) ExecutionReport {
@@ -355,6 +412,9 @@ func (s *trackedOrganizationService) EditOrgMembership(ctx context.Context, user
 		updatedMembership, response, callErr = s.Service.EditOrgMembership(ctx, user, org, membership)
 		return callErr
 	})
+	if err == nil {
+		s.tracker.observeMembership(updatedMembership)
+	}
 	return updatedMembership, response, err
 }
 
@@ -393,6 +453,9 @@ func (s *trackedTeamService) AddTeamMembershipBySlug(ctx context.Context, org, s
 		membership, response, callErr = s.Service.AddTeamMembershipBySlug(ctx, org, slug, user, options)
 		return callErr
 	})
+	if err == nil {
+		s.tracker.observeMembership(membership)
+	}
 	return membership, response, err
 }
 
