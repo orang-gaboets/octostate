@@ -291,6 +291,46 @@ Keep manual semantic checks for unknown-origin role mismatches, empty-origin
 normalization, deterministic duplicate selection, and apply's no-write
 rejection.
 
+## Optional local planner fuzzing
+
+`FuzzPlanProperties` in `pkg/gitops/plan/property_test.go` checks planner
+properties against an oracle written from the planning contract:
+
+- P1: executable actions match the oracle.
+- P2: omission never yields an executable delete or remove.
+- P3: unknown-origin memberships are reported as unresolved and never acted
+  on.
+- P4: permuting equivalent input gives an identical report.
+- P5: after the modeled apply, a fresh plan has no executable actions, while
+  unknown-origin memberships stay unresolved. Zero executable actions is not
+  full convergence, and the modeled apply is not evidence of GitHub API
+  behavior.
+
+Plain `go test ./...` and CI run only the checked-in seed corpus. To fuzz
+locally for a bounded time (about 65,000 executions per second on an Apple M3
+Pro with Go 1.26.11):
+
+```bash
+go test ./pkg/gitops/plan -run '^$' -fuzz '^FuzzPlanProperties$' -fuzztime 60s
+```
+
+A failure saves its input under
+`pkg/gitops/plan/testdata/fuzz/FuzzPlanProperties/<name>`. Reproduce it with:
+
+```bash
+go test ./pkg/gitops/plan -run 'FuzzPlanProperties/<name>' -v
+```
+
+Commit that file with the fix so the case joins the seed corpus.
+
+The generator covers one organization with four users, two existing closed
+teams and two existing repositories, and every user is a live member. It
+varies organization roles, direct, inherited and unknown-origin team
+memberships, and team repository permissions. It does not generate team or
+repository creates, invites or team hierarchy.
+`TestPlanPropertyGeneratorCoverage` fails if the generator stops producing
+valid configs or stops reaching executable, unresolved and inherited cases.
+
 ## Optional Graphify
 
 Graphify is an optional local workflow for repo exploration, not a required
