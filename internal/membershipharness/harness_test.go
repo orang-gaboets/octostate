@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -233,6 +234,41 @@ func TestRepeatNoopRequiresFullBatchAbsenceAndAddsNoDelete(t *testing.T) {
 	}
 	if result.RepeatNoop || result.Status != StatusUncertain || result.Reason != "repeat_preflight_not_satisfied_absent" || transport.deleteRequestCount() != 0 {
 		t.Fatalf("rejected repeat result = %#v, DELETE requests = %d, want uncertain without a DELETE", result, transport.deleteRequestCount())
+	}
+}
+
+func TestRunOfflineCancellationKeepsCompletedAndUnattemptedCases(t *testing.T) {
+	manifest := validManifest()
+	cases := append([]Scenario(nil), manifest.Cases...)
+	sort.Slice(cases, func(i, j int) bool { return cases[i].ID < cases[j].ID })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	report := Report{SchemaVersion: ManifestSchemaVersion, EvidenceMode: evidenceModePredecoded}
+	runCalls := 0
+
+	got, err := runOfflineCases(ctx, manifest, report, cases, func(_ context.Context, _ Manifest, scenario Scenario) CaseResult {
+		runCalls++
+		cancel()
+		return CaseResult{ID: scenario.ID, Cohort: scenario.Cohort, Status: StatusSimulatedPass}
+	})
+	if err == nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("runOfflineCases error = %v, want context cancellation", err)
+	}
+	if runCalls != 1 || len(got.Cases) != len(cases) {
+		t.Fatalf("runner calls = %d, reported cases = %d, want one call and %d reported cases", runCalls, len(got.Cases), len(cases))
+	}
+	if got.Cases[0].Status != StatusSimulatedPass {
+		t.Fatalf("first case = %#v, want completed case retained", got.Cases[0])
+	}
+	for i, result := range got.Cases[1:] {
+		if result.Status != StatusUnattempted || result.Reason != "offline_run_canceled" {
+			t.Errorf("case %d = %#v, want unattempted cancellation result", i+1, result)
+		}
+		for _, target := range result.Targets {
+			if target.Status != TargetUnattempted || target.ResetStatus != TargetUnattempted {
+				t.Errorf("unattempted target = %#v, want no removal or reset attempt", target)
+			}
+		}
 	}
 }
 

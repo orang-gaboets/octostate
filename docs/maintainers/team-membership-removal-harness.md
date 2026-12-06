@@ -40,10 +40,13 @@ The command writes a deterministic JSON report to stdout and diagnostics to
 stderr. The report labels its read evidence as
 `predecoded_offline_fixture`. It exits 0 when all cohort cases pass or are
 already verified absent, 1 when the report includes an ineligible, unresolved,
-failed, or uncertain case, and 2 for invalid arguments, an unreadable or
-invalid manifest, or a report-write error. The report identifies targets by
-numeric user ID and returns fixed status and reason codes. It omits credential
-and authorization values.
+failed, uncertain, or unattempted case, and 2 for invalid arguments, an
+unreadable or invalid manifest, cancellation, or a report-write error. On
+Ctrl+C, a canceled run writes its partial report, including completed cases,
+any interrupted-case outcome, and remaining unattempted cases, before the
+cancellation diagnostic. The report identifies targets by numeric user ID and
+returns fixed status and reason codes. It omits credential and authorization
+values.
 
 ## Safety checks modeled
 

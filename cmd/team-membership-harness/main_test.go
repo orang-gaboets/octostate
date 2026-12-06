@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -51,6 +52,31 @@ func TestRunRequiresManifest(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run(nil, &stdout, &stderr); code == 0 || stdout.Len() != 0 || stderr.Len() == 0 {
 		t.Fatalf("run without manifest = code %d stdout %q stderr %q", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestRunWithCanceledContextEmitsPartialJSONReport(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var stdout, stderr bytes.Buffer
+	code := runWithContext(ctx, []string{"--manifest", "../../testdata/team-membership-harness/v1/manifest.json"}, &stdout, &stderr)
+	if code != 2 || stderr.Len() == 0 {
+		t.Fatalf("runWithContext exit = %d, stderr = %q, want cancellation error and exit 2", code, stderr.String())
+	}
+	var report membershipharness.Report
+	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+		t.Fatalf("stdout is not a partial JSON report: %v\n%s", err, stdout.String())
+	}
+	if len(report.Cases) != 3 {
+		t.Fatalf("partial report case count = %d, want 3 unattempted cases", len(report.Cases))
+	}
+	for _, result := range report.Cases {
+		if result.Status != membershipharness.StatusUnattempted || result.Reason != "offline_run_canceled" {
+			t.Errorf("case = %#v, want unattempted cancellation result", result)
+		}
+	}
+	if strings.Contains(stdout.String(), "synthetic-app-") || strings.Contains(stdout.String(), "synthetic-classic-pat-") {
+		t.Fatalf("partial report contains synthetic credential references: %s", stdout.String())
 	}
 }
 

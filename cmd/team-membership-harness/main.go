@@ -9,15 +9,23 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 
 	"github.com/orang-gaboets/octostate/internal/membershipharness"
 )
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	code := runWithContext(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	return runWithContext(context.Background(), args, stdout, stderr)
+}
+
+func runWithContext(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("team-membership-harness", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	manifestPath := flags.String("manifest", "", "path to a local versioned offline fixture manifest")
@@ -38,8 +46,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		writeDiagnostic(stderr, "offline manifest: %v\n", err)
 		return 2
 	}
-	report, err := membershipharness.RunOffline(context.Background(), manifest)
+	report, err := membershipharness.RunOffline(ctx, manifest)
 	if err != nil {
+		if len(report.Cases) > 0 {
+			if encodeErr := json.NewEncoder(stdout).Encode(report); encodeErr != nil {
+				writeDiagnostic(stderr, "write offline report: %v\n", encodeErr)
+				return 2
+			}
+		}
 		writeDiagnostic(stderr, "offline harness: %v\n", err)
 		return 2
 	}

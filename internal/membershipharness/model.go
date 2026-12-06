@@ -58,6 +58,8 @@ const (
 	StatusFailed CaseStatus = "failed"
 	// StatusUncertain means the simulated outcome could not be verified.
 	StatusUncertain CaseStatus = "uncertain"
+	// StatusUnattempted means cancellation prevented this case from running.
+	StatusUnattempted CaseStatus = "unattempted"
 )
 
 // TargetStatus describes the outcome for one pinned user identity.

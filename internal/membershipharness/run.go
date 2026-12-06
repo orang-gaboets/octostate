@@ -30,13 +30,42 @@ func RunOffline(ctx context.Context, manifest Manifest) (Report, error) {
 	report := Report{SchemaVersion: ManifestSchemaVersion, EvidenceMode: evidenceModePredecoded}
 	cases := append([]Scenario(nil), manifest.Cases...)
 	sort.Slice(cases, func(i, j int) bool { return cases[i].ID < cases[j].ID })
-	for _, scenario := range cases {
+	return runOfflineCases(ctx, manifest, report, cases, runScenario)
+}
+
+func runOfflineCases(ctx context.Context, manifest Manifest, report Report, cases []Scenario, runCase func(context.Context, Manifest, Scenario) CaseResult) (Report, error) {
+	for i, scenario := range cases {
 		if err := ctx.Err(); err != nil {
-			return Report{}, fmt.Errorf("offline run canceled: %w", err)
+			for _, pending := range cases[i:] {
+				report.Cases = append(report.Cases, unattemptedCaseResult(pending))
+			}
+			return report, fmt.Errorf("offline run canceled: %w", err)
 		}
-		report.Cases = append(report.Cases, runScenario(ctx, manifest, scenario))
+		report.Cases = append(report.Cases, runCase(ctx, manifest, scenario))
+		if err := ctx.Err(); err != nil {
+			for _, pending := range cases[i+1:] {
+				report.Cases = append(report.Cases, unattemptedCaseResult(pending))
+			}
+			return report, fmt.Errorf("offline run canceled: %w", err)
+		}
 	}
 	return report, nil
+}
+
+func unattemptedCaseResult(scenario Scenario) CaseResult {
+	targets := append([]TargetCase(nil), scenario.Targets...)
+	sort.Slice(targets, func(i, j int) bool { return targets[i].Identity.ID < targets[j].Identity.ID })
+	result := CaseResult{
+		ID: scenario.ID, Cohort: scenario.Cohort,
+		Status: StatusUnattempted, Reason: "offline_run_canceled",
+		Targets: make([]TargetResult, len(targets)),
+	}
+	for i, target := range targets {
+		result.Targets[i] = TargetResult{
+			UserID: target.Identity.ID, Status: TargetUnattempted, ResetStatus: TargetUnattempted,
+		}
+	}
+	return result
 }
 
 func runScenario(ctx context.Context, manifest Manifest, scenario Scenario) CaseResult {
