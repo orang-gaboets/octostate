@@ -189,7 +189,6 @@ func executeDeletes(ctx context.Context, client *http.Client, manifest Manifest,
 			result.Status = StatusUncertain
 			result.Reason = "mutation_outcome_uncertain"
 			result.Targets[i].Status = TargetUncertain
-			result.TargetRemoved = len(removed) > 0 || !transport.targetPresent[target.Identity.ID]
 			result.ControlsUnchanged = transport.controlsUnchanged()
 			return removed, false
 		}

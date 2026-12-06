@@ -1395,9 +1395,10 @@ func TestMissingImmediateRevalidationStopsBeforeMutation(t *testing.T) {
 
 func TestMutationFailuresStopWithoutRetryFallbackOrAutomaticRestore(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		fault      fault
-		wantStatus CaseStatus
+		name              string
+		fault             fault
+		wantStatus        CaseStatus
+		wantTargetRemoved bool
 	}{
 		{name: "403", fault: faultHTTP403, wantStatus: StatusFailed},
 		{name: "generic 404", fault: faultHTTP404, wantStatus: StatusUncertain},
@@ -1406,8 +1407,8 @@ func TestMutationFailuresStopWithoutRetryFallbackOrAutomaticRestore(t *testing.T
 		{name: "429", fault: faultHTTP429, wantStatus: StatusFailed},
 		{name: "SSO", fault: faultSSO, wantStatus: StatusFailed},
 		{name: "unexpected success status", fault: faultUnexpectedDeleteStatus, wantStatus: StatusUncertain},
-		{name: "timeout before commit", fault: faultTimeoutBeforeCommit, wantStatus: StatusUncertain},
-		{name: "timeout after commit", fault: faultTimeoutAfterCommit, wantStatus: StatusUncertain},
+		{name: "timeout before commit", fault: faultTimeoutBeforeCommit, wantStatus: StatusUncertain, wantTargetRemoved: false},
+		{name: "timeout after commit", fault: faultTimeoutAfterCommit, wantStatus: StatusUncertain, wantTargetRemoved: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := validManifest()
@@ -1417,7 +1418,7 @@ func TestMutationFailuresStopWithoutRetryFallbackOrAutomaticRestore(t *testing.T
 				t.Fatalf("RunOffline returned error: %v", err)
 			}
 			result := caseResult(t, got, string(CohortAppAll))
-			if result.Status != tc.wantStatus || result.DeleteRequests != 1 || result.RestoreRequests != 0 {
+			if result.Status != tc.wantStatus || result.DeleteRequests != 1 || result.RestoreRequests != 0 || result.TargetRemoved != tc.wantTargetRemoved {
 				t.Fatalf("result = %#v, want status %q, one DELETE, and no automatic restore", result, tc.wantStatus)
 			}
 			if tc.fault == faultHTTP403 && result.Reason != "offline_http_403" {
