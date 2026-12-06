@@ -60,7 +60,9 @@ func runScenario(ctx context.Context, manifest Manifest, scenario Scenario) Case
 	if !ok {
 		return result
 	}
-	result.RepeatNoop = true
+	if !verifyRepeatNoop(manifest, scenario, targets, transport, &result) {
+		return result
+	}
 	if !executeRestores(ctx, client, scenario, targets, removed, transport, &result) {
 		return result
 	}
@@ -234,6 +236,50 @@ func verifyRemoval(manifest Manifest, scenario Scenario, targets []TargetCase, r
 		result.Targets[i].Status = TargetCompleted
 		result.TargetRemoved = true
 	}
+	return true
+}
+
+func verifyRepeatNoop(manifest Manifest, scenario Scenario, targets []TargetCase, transport *offlineTransport, result *CaseResult) bool {
+	result.RepeatNoop = false
+	deleteRequests := transport.deleteRequestCount()
+	postRemoval := scenarioAfterRemoval(scenario, targets, transport.targetPresent)
+	for i, target := range targets {
+		postTarget, ok := targetByID(postRemoval.Targets, target.Identity.ID)
+		if !ok {
+			result.Status = StatusUncertain
+			result.Reason = "repeat_preflight_not_satisfied_absent"
+			result.DeleteRequests = transport.deleteRequestCount()
+			result.Targets[i].Status = TargetUncertain
+			result.TargetRemoved = false
+			return false
+		}
+		status, _ := preflightTarget(manifest, postRemoval, postTarget)
+		if status != StatusSatisfiedAbsent {
+			result.Status = StatusUncertain
+			result.Reason = "repeat_preflight_not_satisfied_absent"
+			result.DeleteRequests = transport.deleteRequestCount()
+			result.Targets[i].Status = TargetUncertain
+			result.TargetRemoved = false
+			return false
+		}
+	}
+	result.DeleteRequests = transport.deleteRequestCount()
+	if result.DeleteRequests != deleteRequests {
+		result.Status = StatusUncertain
+		result.Reason = "repeat_noop_mutation_detected"
+		return false
+	}
+	if !transport.controlsUnchanged() {
+		result.Status = StatusUncertain
+		result.Reason = "control_state_changed"
+		result.ControlsUnchanged = false
+		result.TargetRemoved = false
+		for i := range targets {
+			result.Targets[i].Status = TargetUncertain
+		}
+		return false
+	}
+	result.RepeatNoop = true
 	return true
 }
 

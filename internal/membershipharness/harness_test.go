@@ -207,6 +207,35 @@ func TestRunOfflineCompletesEachCredentialCohortAndRedactsSyntheticCredentials(t
 	}
 }
 
+func TestRepeatNoopRequiresFullBatchAbsenceAndAddsNoDelete(t *testing.T) {
+	manifest := validManifest()
+	scenario := scenarioByCohort(t, &manifest, CohortAppAll)
+	addTwoExtraTargets(t, scenario)
+	targets := append([]TargetCase(nil), scenario.Targets...)
+	sort.Slice(targets, func(i, j int) bool { return targets[i].Identity.ID < targets[j].Identity.ID })
+	transport := newOfflineTransport(*scenario)
+	for _, target := range targets {
+		transport.targetPresent[target.Identity.ID] = false
+	}
+	result := CaseResult{Targets: make([]TargetResult, len(targets))}
+
+	if !verifyRepeatNoop(manifest, *scenario, targets, transport, &result) {
+		t.Fatalf("verifyRepeatNoop failed for a fully absent batch: %#v", result)
+	}
+	if !result.RepeatNoop || transport.deleteRequestCount() != 0 {
+		t.Fatalf("repeat result = %#v, DELETE requests = %d, want verified no-op and no writes", result, transport.deleteRequestCount())
+	}
+
+	result.RepeatNoop = true
+	transport.targetPresent[targets[0].Identity.ID] = true
+	if verifyRepeatNoop(manifest, *scenario, targets, transport, &result) {
+		t.Fatal("verifyRepeatNoop accepted a batch with a present target")
+	}
+	if result.RepeatNoop || result.Status != StatusUncertain || result.Reason != "repeat_preflight_not_satisfied_absent" || transport.deleteRequestCount() != 0 {
+		t.Fatalf("rejected repeat result = %#v, DELETE requests = %d, want uncertain without a DELETE", result, transport.deleteRequestCount())
+	}
+}
+
 func TestDecodeManifestRejectsTokenLikeCaseIDWithoutDisclosure(t *testing.T) {
 	const tokenLikeID = "ghp_123456789012345678901234567890123456"
 	for _, tc := range []struct {
