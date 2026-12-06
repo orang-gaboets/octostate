@@ -20,14 +20,15 @@ var membershipResponses = map[string]*gh.Membership{
 	"active":  {State: gh.Ptr("active")},
 	"pending": {State: gh.Ptr("pending")},
 	"blank":   {},
+	"unknown": {State: gh.Ptr("unknown")},
 }
 
-var membershipUsers = []string{"active", "pending", "blank", "nil"}
+var membershipUsers = []string{"active", "pending", "blank", "unknown", "nil"}
 
-func wantObservedMembershipStates(resourceType gitopsplan.ActionResourceType, id func(string) string) []ExecutedMembershipState {
+func wantObservedMembershipStates(resourceType gitopsplan.ActionResourceType, id func(string) string, firstIndex int) []ExecutedMembershipState {
 	return []ExecutedMembershipState{
-		{PlanIndex: 0, ResourceType: resourceType, ResourceID: id("active"), State: ObservedMembershipStateActive},
-		{PlanIndex: 1, ResourceType: resourceType, ResourceID: id("pending"), State: ObservedMembershipStatePending},
+		{PlanIndex: firstIndex, ResourceType: resourceType, ResourceID: id("active"), State: ObservedMembershipStateActive},
+		{PlanIndex: firstIndex + 1, ResourceType: resourceType, ResourceID: id("pending"), State: ObservedMembershipStatePending},
 	}
 }
 
@@ -36,6 +37,12 @@ func TestExecuteReportsOrganizationMembershipStates(t *testing.T) {
 
 	desired := config.OrganizationConfig{Organization: "org-a"}
 	plan := &gitopsplan.Report{Organization: "org-a"}
+	// A skipped action first, so PlanIndex must keep original plan positions.
+	plan.Actions = append(plan.Actions, gitopsplan.Action{
+		ResourceType: gitopsplan.ActionResourceTypeOrganizationMember,
+		Operation:    gitopsplan.ActionOperationRemove,
+		ResourceID:   organizationMemberResourceID("extra"),
+	})
 	for _, user := range membershipUsers {
 		desired.Members = append(desired.Members, config.OrganizationMemberSpec{Username: user, Role: "member"})
 		plan.Actions = append(plan.Actions, gitopsplan.Action{
@@ -58,7 +65,7 @@ func TestExecuteReportsOrganizationMembershipStates(t *testing.T) {
 	if len(result.Executed) != len(membershipUsers) {
 		t.Fatalf("executed %d actions, want %d: a missing or pending state must stay a successful write", len(result.Executed), len(membershipUsers))
 	}
-	want := wantObservedMembershipStates(gitopsplan.ActionResourceTypeOrganizationMember, organizationMemberResourceID)
+	want := wantObservedMembershipStates(gitopsplan.ActionResourceTypeOrganizationMember, organizationMemberResourceID, 1)
 	if !reflect.DeepEqual(result.MembershipStates, want) {
 		t.Fatalf("membership states = %#v, want %#v", result.MembershipStates, want)
 	}
@@ -96,7 +103,7 @@ func TestExecuteReportsTeamMembershipStates(t *testing.T) {
 	}
 	want := wantObservedMembershipStates(gitopsplan.ActionResourceTypeTeamMember, func(user string) string {
 		return teamMemberResourceID("platform", user)
-	})
+	}, 0)
 	if !reflect.DeepEqual(result.MembershipStates, want) {
 		t.Fatalf("membership states = %#v, want %#v", result.MembershipStates, want)
 	}
