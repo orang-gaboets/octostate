@@ -27,9 +27,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 func runWithContext(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("team-membership-harness", flag.ContinueOnError)
-	flags.SetOutput(stderr)
+	flags.SetOutput(io.Discard)
 	manifestPath := flags.String("manifest", "", "path to a local versioned offline fixture manifest")
 	if err := flags.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			flags.SetOutput(stderr)
+			flags.Usage()
+			return 2
+		}
+		writeDiagnostic(stderr, "invalid command-line arguments\n")
 		return 2
 	}
 	if flags.NArg() != 0 {

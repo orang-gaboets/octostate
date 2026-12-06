@@ -48,6 +48,22 @@ func TestRunRejectsAnyLiveOrCredentialOption(t *testing.T) {
 	}
 }
 
+func TestRunSanitizesRejectedCredentialArgumentsAndPreservesHelp(t *testing.T) {
+	const canary = "ghp_synthetic_do_not_print_1234567890"
+	for _, arg := range []string{"--token=" + canary, "--" + canary} {
+		var stdout, stderr bytes.Buffer
+		code := run([]string{arg}, &stdout, &stderr)
+		if code != 2 || stdout.Len() != 0 || stderr.Len() == 0 || strings.Contains(stderr.String(), canary) {
+			t.Fatalf("rejected credential argument = code %d stdout %q stderr %q, want sanitized error", code, stdout.String(), stderr.String())
+		}
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--help"}, &stdout, &stderr); code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "-manifest") {
+		t.Fatalf("help = code %d stdout %q stderr %q, want safe usage on stderr", code, stdout.String(), stderr.String())
+	}
+}
+
 func TestRunRequiresManifest(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run(nil, &stdout, &stderr); code == 0 || stdout.Len() != 0 || stderr.Len() == 0 {
