@@ -261,7 +261,7 @@ func executeRestores(ctx context.Context, client *http.Client, scenario Scenario
 		restoreDecoded := decodeSingleJSON(response.Body, &restored)
 		_ = response.Body.Close()
 		modeled, exists := transport.restoredMembership[target.Identity.ID]
-		restoredVerified := restoreDecoded && exists && transport.targetPresent[target.Identity.ID] && restored.State == "active" && restored.Role == "member" && restored == modeled && modeled.State == "active" && modeled.Role == "member"
+		restoredVerified := restoreDecoded && exists && restored == modeled && restoredMembershipMatches(target, transport)
 		if !transport.controlsUnchanged() {
 			targetStatus := TargetUncertain
 			if restoredVerified {
@@ -311,12 +311,30 @@ func failResetWithStatus(result *CaseResult, targets []TargetCase, removed []int
 
 func reconcileResetPostconditions(targets []TargetCase, indexes []int, transport *offlineTransport, result *CaseResult) {
 	for _, index := range indexes {
-		if transport.targetPresent[targets[index].Identity.ID] {
+		if restoredMembershipMatches(targets[index], transport) {
 			result.Targets[index].ResetStatus = TargetCompleted
 		} else {
 			result.Targets[index].ResetStatus = TargetUncertain
 		}
 	}
+}
+
+func restoredMembershipMatches(target TargetCase, transport *offlineTransport) bool {
+	if target.TargetedMembership == nil || target.TargetedMembership.Inherited == nil || *target.TargetedMembership.Inherited {
+		return false
+	}
+	if !transport.targetPresent[target.Identity.ID] {
+		return false
+	}
+	restored, exists := transport.restoredMembership[target.Identity.ID]
+	if !exists {
+		return false
+	}
+	expected := restoredMembershipState{
+		State: target.TargetedMembership.TeamState,
+		Role:  target.TargetedMembership.TeamRole,
+	}
+	return restored == expected
 }
 
 func markResetUnattempted(targets []TargetResult, indexes []int) {

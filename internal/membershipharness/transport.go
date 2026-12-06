@@ -193,7 +193,13 @@ func (t *offlineTransport) restore(index int, target TargetCase, req *http.Reque
 		t.requests = append(t.requests, requestRecord{Method: http.MethodPut, Path: path})
 		return nil, timeoutError{}
 	}
-	if (t.fault == faultRestore403Second || t.fault == faultRestoreNoCommitThen403) && index == 1 {
+	if (t.fault == faultRestore403Second || t.fault == faultRestoreNoCommitThen403 || t.fault == faultRestorePriorChanged) && index == 1 {
+		if t.fault == faultRestorePriorChanged {
+			priorID := t.scenario.Targets[0].Identity.ID
+			priorMembership := t.restoredMembership[priorID]
+			priorMembership.Role = "maintainer"
+			t.restoredMembership[priorID] = priorMembership
+		}
 		t.requests = append(t.requests, requestRecord{Method: http.MethodPut, Path: path, Status: http.StatusForbidden})
 		return responseFor(req, http.StatusForbidden), nil
 	}

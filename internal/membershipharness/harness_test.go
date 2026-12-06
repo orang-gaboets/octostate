@@ -1109,6 +1109,7 @@ func TestPartialResetReportsCompletedFailedAndUnattemptedTargets(t *testing.T) {
 		wantReset []TargetStatus
 	}{
 		{name: "first restore completed", fault: faultRestore403Second, wantReset: []TargetStatus{TargetCompleted, TargetFailed, TargetUnattempted}},
+		{name: "earlier restored membership changed before later failure", fault: faultRestorePriorChanged, wantReset: []TargetStatus{TargetUncertain, TargetFailed, TargetUnattempted}},
 		{name: "first success did not restore state", fault: faultRestoreNoCommitThen403, wantReset: []TargetStatus{TargetUncertain, TargetUnattempted, TargetUnattempted}},
 		{name: "first success restored wrong membership state", fault: faultRestoreWrongMembership, wantReset: []TargetStatus{TargetUncertain, TargetUnattempted, TargetUnattempted}},
 	} {
