@@ -1,24 +1,34 @@
 # Destructive Reconciliation Design
 
-This page explains why Octostate does not delete or remove anything today,
-which designs could make removal safe later, and where the work stands. It is
+This page explains why Octostate's GitOps reconciliation does not delete or
+remove resources today, which designs could make removal safe later, and where
+the work stands. Direct CLI commands such as `repo delete` and
+`team members remove` are separate and out of scope here. It is
 a design page, not a usage reference: exact command behavior lives in the
 [config commands](../cli/config.md) and [config schema](config-schema.md).
 
 ## Status
 
-As of the current `main`, no destructive operation is executable:
+As of the current `main`, no GitOps reconciliation step deletes or removes
+anything:
 
-- `config plan`, `config apply --dry-run` and offline `audit diff` report live
-  state that the desired config does not declare as `delete` or `remove`
-  actions with `executable: false`.
+- `config plan` and `config apply --dry-run` compare live state; offline
+  `audit diff` compares a stored snapshot (see [audit commands](../cli/audit.md)).
+  They report state that the desired config does not declare as `delete` or
+  `remove` actions with `executable: false`.
 - `config apply` executes only `create` and `update` actions and reports
   `delete` / `remove` drift as skipped.
-- `--require-executable` fails on desired creates or updates that cannot run.
-  It never turns unsupported `delete` / `remove` drift into a failure.
+- `--require-executable` fails on desired creates or updates that cannot run,
+  or desired team memberships whose actual origin is unknown. Unknown-origin
+  actual rows produce no create, update or remove action. The flag cannot be
+  combined with `--dry-run`, and it never turns unsupported `delete` / `remove`
+  drift into a failure. See [config commands](../cli/config.md).
 
 Removal of an explicitly declared absence is under research in
-[#352](https://github.com/orang-gaboets/octostate/issues/352). Nothing in the
+[#352](https://github.com/orang-gaboets/octostate/issues/352). Earlier research
+rounds there reached a no-go; the revised requirements make a narrow slice
+conditionally feasible. Neither is approval to implement, and no release is
+promised. Nothing in the
 [Proposed first slice](#proposed-first-slice-explicit-absence) section below is
 shipped or approved for implementation.
 
@@ -75,15 +85,27 @@ a standalone team (no parent, no children). Owners, maintainers, pending,
 inherited-only and unknown-origin memberships are excluded. Every other
 destructive operation stays deferred.
 
-**Eligibility, checked before any write.**
+**Eligibility, checked before any write.** The exact evidence contract is in
+#352; in summary:
 
-- Organization, team and user are pinned by numeric ID, and the credential
-  that will perform the removal is verified against the organization.
-- The membership is verified as direct and active from authoritative reads.
-- Known externally synchronized teams are rejected. A missing, denied or
-  unsupported external-management read does not prove a team is manually
-  managed; if GitHub rejects the removal, the pass stops and Octostate never
-  tries another route or credential.
+- The organization is pinned by numeric ID. The team is identified by its
+  canonical slug and pinned ID, is owned by that organization, has no parent
+  and a complete, empty child list.
+- The user is pinned by numeric ID and is an active, ordinary organization
+  member. Immediately before the write, the login is rechecked against the
+  pinned user ID.
+- The full team member list is read, plus targeted evidence that the
+  membership is direct (REST `inherited: false` or GraphQL `IMMEDIATE`) and
+  active with role `member`.
+- Writes use the numeric organization and team IDs, and redirects are
+  rejected.
+- **External management is not assumed absent.** Removal requires documented,
+  server-side enforcement established for each supported credential and
+  environment, distinguishing GitHub's native team synchronization from
+  third-party managers. A missing, denied or unsupported read, or a generic
+  403, is not proof that a team is manually managed or that synchronization
+  will reject the write. Unproven cases are unsupported, and the pass stops
+  without trying another route or credential.
 - Repository visibility is not an eligibility gate. Octostate cannot show every
   downstream access path, so warnings must say that repository and access
   visibility may be incomplete, and the administrator owns the downstream
@@ -98,9 +120,33 @@ destructive operation stays deferred.
 - `--positive-only` runs create and update work and reports absences as
   deferred.
 - `--allow-destructive` runs a separate removal pass. It requires trusted
-  `--expected-org`, the full reviewed `--expected-config-identity`, no
-  outstanding positive work, and a plan-bound acknowledgment from a trusted
-  source; the whole removal batch is preflighted before the first write.
+  `--expected-org`, the full reviewed `--expected-config-identity` and no
+  outstanding positive work. The whole removal batch is preflighted before the
+  first write.
+- **Fixed execution credential.** The pass uses one verified credential for
+  all its reads and writes: for a GitHub App, a single installation token whose
+  permissions, repository selection and expiry were checked, with enough expiry
+  runway for preflight plus the batch. It is never refreshed or substituted
+  during the pass. A new token requires a fresh complete preflight and
+  acknowledgment ([decision 5](https://github.com/orang-gaboets/octostate/issues/352#issuecomment-7362493923)).
+- **Plan-bound acknowledgment from a trusted source**, across the CLI, CI and
+  the Go API. It binds the organization ID, the full reviewed config identity,
+  the canonical sorted removal action set or its digest, and the
+  warning-policy version. A missing, stale, replayed or mismatched
+  acknowledgment is rejected before any write. A generic `--yes` or default
+  boolean is not enough: the CLI shows the full batch and takes an
+  organization-bound acknowledgment, and CI and Go API callers need a
+  verifiable approval receipt
+  ([decision 6](https://github.com/orang-gaboets/octostate/issues/352#issuecomment-7362493923)).
+  The receipt format is still a design proposal.
+- **Serialized, latest-approved config.** The caller serializes every mutating
+  apply per stable organization identity, never cancels an apply in progress,
+  and, after acquiring the coordination slot, verifies that the config is still
+  the latest approved one before destructive work
+  ([#405](https://github.com/orang-gaboets/octostate/issues/405#issuecomment-7396364308)).
+  Target revalidation alone can't catch a stale queued run: it would remove a
+  membership that a newer config re-declared. A repository-scoped Actions
+  concurrency group cannot coordinate several control repositories.
 - Each removal revalidates its target immediately before writing. GitHub documents
   no conditional `DELETE` for this endpoint, so a short read-to-write race
   remains and is accepted.
@@ -111,14 +157,33 @@ destructive operation stays deferred.
 **Cleanup.** After a removal is verified, the absence declaration can be
 removed from the config by a normal reviewed change. Config writers
 (`sync-from-live` adopt and materialize, proposal workflows) must preserve
-absence declarations and their pins or refuse to write.
+absence declarations and their pins or refuse to write. Adoption must not
+recreate a membership declared absent, materialization keeps the absence
+intent, and a rejected config edit leaves the original file intact.
 
-**Validation.** Each credential type (App installation with all or selected
-repositories, classic PAT) needs its own offline fault suite and separately
-authorized live test in a disposable organization
-([#407](https://github.com/orang-gaboets/octostate/issues/407),
-[#408](https://github.com/orang-gaboets/octostate/issues/408)). A credential
-that has not passed is not supported.
+**Credential release gates.** App installation with all repositories, App
+installation with selected repositories, and a classic PAT capped at
+`write:org` are conditional feasibility candidates, not supported today. Each
+needs its own offline fault suite and its own separately authorized live
+result, and none inherits another's evidence. Repository `Metadata: read` is
+added to a test App only if the fixture requires it. Fine-grained PATs are
+unsupported. Paid Enterprise, EMU and GHES are deferred and unverified, and
+fail closed. A credential that has not passed is rejected before any write.
+
+**Validation infrastructure and authorization.** Provisioning the disposable
+test organization ([#407](https://github.com/orang-gaboets/octostate/issues/407))
+and building the offline feasibility harness
+([#408](https://github.com/orang-gaboets/octostate/issues/408)) are separate
+from implementing the feature. Neither authorizes destructive live testing:
+each live removal needs its own written, target-specific authorization.
+
+**Pending proposals.** The additions in
+[this #352 comment](https://github.com/orang-gaboets/octostate/issues/352#issuecomment-7386762680)
+are proposals, not approved requirements, except where #405 approved them
+(serialization and the latest-approved-config check above). Still proposed: the
+receipt format, an approval digest that includes the observed membership
+evidence, property tests landing with the feature, and a post-`DELETE`
+read-back in the live gates.
 
 ## Open Questions for Removal by Omission
 
@@ -136,7 +201,13 @@ These are intentionally undecided:
 Octostate provides the engine checks: pinned identities, eligibility
 preflight, reviewed config identity binding, deterministic plans and partial
 results. The caller owns approvals, who may acknowledge a destructive pass,
-Git operations, branch protection, and when commands run. See
+Git operations, branch protection, per-organization serialization, the
+latest-approved-config check, and when commands run.
+
+Operational recommendations, not eligibility gates: keep one authoritative
+config per organization, give the credential enough repository read visibility
+without unnecessary write permissions, and avoid having several managers own
+the same membership. See
 [Control-repo integration](control-repo-integration.md) for that boundary.
 The newcomer-facing rationale for the overall design is tracked in
 [#238](https://github.com/orang-gaboets/octostate/issues/238).
