@@ -14,6 +14,7 @@ package plan
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"reflect"
 	"slices"
@@ -103,7 +104,8 @@ func generatePropertyModel(data []byte) propertyModel {
 // propertyOracle derives the executable actions from the documented contract alone:
 // role and permission differences update, missing or inherited-only desired
 // memberships create a direct one, unknown origin is unresolved, and nothing
-// is ever removed.
+// is ever removed. An update key carries its target as "field:from->to"; a
+// create carries none, because apply reads the target from desired config.
 func propertyOracle(m propertyModel) []string {
 	var want []string
 	actualRole := map[string]string{}
@@ -112,7 +114,7 @@ func propertyOracle(m propertyModel) []string {
 	}
 	for _, mem := range m.desired.Members {
 		if actualRole[mem.Username] != mem.Role {
-			want = append(want, "organization_member update "+mem.Username)
+			want = append(want, "organization_member update "+mem.Username+" role:"+actualRole[mem.Username]+"->"+mem.Role)
 		}
 	}
 	actualTM := map[string]state.TeamMember{}
@@ -132,7 +134,7 @@ func propertyOracle(m propertyModel) []string {
 			case !ok || got.Origin == githubpkg.TeamMembershipOriginInherited:
 				want = append(want, "team_member create "+key)
 			case got.Role != mem.Role:
-				want = append(want, "team_member update "+key)
+				want = append(want, "team_member update "+key+" role:"+got.Role+"->"+mem.Role)
 			}
 		}
 		for _, p := range team.Repositories {
@@ -140,7 +142,7 @@ func propertyOracle(m propertyModel) []string {
 			if got, ok := actualTP[key]; !ok {
 				want = append(want, "team_repo_permission create "+key)
 			} else if got != p.Permission {
-				want = append(want, "team_repo_permission update "+key)
+				want = append(want, "team_repo_permission update "+key+" permission:"+got+"->"+p.Permission)
 			}
 		}
 	}
@@ -152,7 +154,11 @@ func executableActionKeys(r *Report) []string {
 	var got []string
 	for _, a := range r.Actions {
 		if a.Executable {
-			got = append(got, fmt.Sprintf("%s %s %s", a.ResourceType, a.Operation, a.ResourceID))
+			key := fmt.Sprintf("%s %s %s", a.ResourceType, a.Operation, a.ResourceID)
+			for _, c := range a.Changes {
+				key += fmt.Sprintf(" %s:%v->%v", c.Field, c.From, c.To)
+			}
+			got = append(got, key)
 		}
 	}
 	sort.Strings(got)
@@ -183,6 +189,9 @@ func permutePropertyModel(m propertyModel) propertyModel {
 		p.desired.Teams[i].Members = slices.Clone(p.desired.Teams[i].Members)
 		ms := p.desired.Teams[i].Members
 		shuffle(len(ms), func(a, b int) { ms[a], ms[b] = ms[b], ms[a] })
+		p.desired.Teams[i].Repositories = slices.Clone(p.desired.Teams[i].Repositories)
+		rs := p.desired.Teams[i].Repositories
+		shuffle(len(rs), func(a, b int) { rs[a], rs[b] = rs[b], rs[a] })
 	}
 	shuffle(len(p.desired.Teams), func(i, j int) { p.desired.Teams[i], p.desired.Teams[j] = p.desired.Teams[j], p.desired.Teams[i] })
 	p.actual.Members = slices.Clone(m.actual.Members)
@@ -231,15 +240,38 @@ func applyPropertyModel(m propertyModel) propertyModel {
 			tp[team.Slug+"/"+p.Name] = state.TeamRepositoryPermission{TeamSlug: team.Slug, Owner: "acme", Name: p.Name, Permission: p.Permission}
 		}
 	}
+	// Rebuild in stable key order; P4 owns intentional permutation.
 	next.actual.TeamMembers = nil
-	for _, x := range tm {
-		next.actual.TeamMembers = append(next.actual.TeamMembers, x)
+	for _, key := range slices.Sorted(maps.Keys(tm)) {
+		next.actual.TeamMembers = append(next.actual.TeamMembers, tm[key])
 	}
 	next.actual.TeamRepositoryPermissions = nil
-	for _, x := range tp {
-		next.actual.TeamRepositoryPermissions = append(next.actual.TeamRepositoryPermissions, x)
+	for _, key := range slices.Sorted(maps.Keys(tp)) {
+		next.actual.TeamRepositoryPermissions = append(next.actual.TeamRepositoryPermissions, tp[key])
 	}
 	return next
+}
+
+// unknownOriginKeys lists every unknown-origin membership in live state,
+// whether or not desired config mentions it.
+func unknownOriginKeys(actual state.OrganizationState) []string {
+	var keys []string
+	for _, tm := range actual.TeamMembers {
+		if tm.Origin == githubpkg.TeamMembershipOriginUnknown {
+			keys = append(keys, tm.TeamSlug+"/"+tm.Username)
+		}
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func unresolvedKeys(r *Report) []string {
+	var keys []string
+	for _, tm := range r.UnresolvedTeamMemberships {
+		keys = append(keys, tm.TeamSlug+"/"+tm.Username)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func FuzzPlanProperties(f *testing.F) {
@@ -250,50 +282,66 @@ func FuzzPlanProperties(f *testing.F) {
 	f.Add([]byte{7, 0, 1, 1, 2, 0, 1, 1, 2, 3, 1, 3, 2, 3, 1, 4, 2, 4, 2, 0, 5, 5, 3, 2, 3, 1, 1, 4, 1})
 	f.Add([]byte{9, 1, 2, 1, 1, 1, 2, 1, 2, 4, 2, 4, 1, 3, 1, 1, 0, 2, 1, 3, 2, 3, 2, 4, 2, 0, 0, 5, 4})
 	f.Fuzz(func(t *testing.T, data []byte) {
-		m := generatePropertyModel(data)
-		r := buildPropertyPlan(t, m)
-
-		// P1: executable actions equal the contract oracle.
-		if got, want := executableActionKeys(r), propertyOracle(m); !slices.Equal(got, want) {
-			t.Fatalf("executable actions\n got %q\nwant %q", got, want)
-		}
-		// P2: omission never yields an executable delete or remove.
-		for _, a := range r.Actions {
-			if (a.Operation == ActionOperationDelete || a.Operation == ActionOperationRemove) && a.Executable {
-				t.Fatalf("executable %s %s %s", a.ResourceType, a.Operation, a.ResourceID)
-			}
-		}
-		// P3: unknown origin is reported as unresolved and never acted on.
-		for _, tm := range m.actual.TeamMembers {
-			if tm.Origin != githubpkg.TeamMembershipOriginUnknown {
-				continue
-			}
-			for _, a := range r.Actions {
-				if a.ResourceType == ActionResourceTypeTeamMember && a.ResourceID == tm.TeamSlug+"/"+tm.Username {
-					t.Fatalf("action for unknown-origin membership: %+v", a)
-				}
-			}
-		}
-		// P4: equivalent permuted input gives an identical report.
-		if p := buildPropertyPlan(t, permutePropertyModel(m)); !reflect.DeepEqual(p, r) {
-			t.Fatalf("permutation changed the report\n got %+v\nwant %+v", p.Actions, r.Actions)
-		}
-		// P5: after the modeled apply, a fresh plan has nothing left to execute,
-		// but unknown-origin memberships are still reported: zero executable
-		// actions is not full convergence. The modeled apply is not evidence
-		// of GitHub API behavior.
-		again := buildPropertyPlan(t, applyPropertyModel(m))
-		if again.Summary.ExecutableActions != 0 {
-			t.Fatalf("not converged: %q", executableActionKeys(again))
-		}
-		if again.Summary.UnresolvedMemberships != r.Summary.UnresolvedMemberships {
-			t.Fatalf("unresolved memberships changed from %d to %d", r.Summary.UnresolvedMemberships, again.Summary.UnresolvedMemberships)
-		}
+		checkPlanProperties(t, generatePropertyModel(data))
 	})
 }
 
+// checkPlanProperties asserts P1-P5 for one generated model.
+func checkPlanProperties(t *testing.T, m propertyModel) {
+	t.Helper()
+	r := buildPropertyPlan(t, m)
+
+	// P1: executable actions equal the contract oracle.
+	if got, want := executableActionKeys(r), propertyOracle(m); !slices.Equal(got, want) {
+		t.Fatalf("executable actions\n got %q\nwant %q", got, want)
+	}
+	// P2: omission never yields an executable delete or remove.
+	for _, a := range r.Actions {
+		if (a.Operation == ActionOperationDelete || a.Operation == ActionOperationRemove) && a.Executable {
+			t.Fatalf("executable %s %s %s", a.ResourceType, a.Operation, a.ResourceID)
+		}
+	}
+	// P3: every unknown-origin membership, including ones desired config
+	// omits, is reported as unresolved and never acted on.
+	wantUnresolved := unknownOriginKeys(m.actual)
+	if got := unresolvedKeys(r); !slices.Equal(got, wantUnresolved) {
+		t.Fatalf("unresolved memberships\n got %q\nwant %q", got, wantUnresolved)
+	}
+	if r.Summary.UnresolvedMemberships != len(wantUnresolved) || r.Summary.HasUnresolved != (len(wantUnresolved) > 0) {
+		t.Fatalf("unresolved summary = (%d, %t), want (%d, %t)", r.Summary.UnresolvedMemberships, r.Summary.HasUnresolved, len(wantUnresolved), len(wantUnresolved) > 0)
+	}
+	for _, tm := range m.actual.TeamMembers {
+		if tm.Origin != githubpkg.TeamMembershipOriginUnknown {
+			continue
+		}
+		for _, a := range r.Actions {
+			if a.ResourceType == ActionResourceTypeTeamMember && a.ResourceID == tm.TeamSlug+"/"+tm.Username {
+				t.Fatalf("action for unknown-origin membership: %+v", a)
+			}
+		}
+	}
+	// P4: equivalent permuted input gives an identical report.
+	if p := buildPropertyPlan(t, permutePropertyModel(m)); !reflect.DeepEqual(p, r) {
+		t.Fatalf("permutation changed the report\n got %+v\nwant %+v", p.Actions, r.Actions)
+	}
+	// P5: after the modeled apply, a fresh plan has nothing left to execute,
+	// but unknown-origin memberships are still reported: zero executable
+	// actions is not full convergence. The modeled apply is not evidence
+	// of GitHub API behavior.
+	applied := applyPropertyModel(m)
+	again := buildPropertyPlan(t, applied)
+	if again.Summary.ExecutableActions != 0 {
+		t.Fatalf("not converged: %q", executableActionKeys(again))
+	}
+	if got, want := unresolvedKeys(again), unknownOriginKeys(applied.actual); !slices.Equal(got, want) || !slices.Equal(got, wantUnresolved) {
+		t.Fatalf("unresolved memberships after apply\n got %q\nwant %q (before %q)", got, want, wantUnresolved)
+	}
+}
+
 // The generator must only produce valid configs, and must reach the cases the
-// properties are about, or the fuzz target would pass vacuously.
+// properties are about, or the fuzz target would pass vacuously. Every
+// generated model is also checked against P1-P5, so plain go test exercises
+// the properties well beyond the fuzz seeds.
 func TestPlanPropertyGeneratorCoverage(t *testing.T) {
 	t.Parallel()
 
@@ -308,6 +356,7 @@ func TestPlanPropertyGeneratorCoverage(t *testing.T) {
 		if report := config.Validate(m.desired); !report.Valid {
 			t.Fatalf("generator produced an invalid config: %v", report.Errors)
 		}
+		checkPlanProperties(t, m)
 		r := buildPropertyPlan(t, m)
 		if r.Summary.ExecutableActions > 0 {
 			executable++
@@ -324,5 +373,34 @@ func TestPlanPropertyGeneratorCoverage(t *testing.T) {
 	}
 	if executable == 0 || unresolved == 0 || inherited == 0 {
 		t.Fatalf("generator coverage too narrow: executable=%d unresolved=%d inherited=%d", executable, unresolved, inherited)
+	}
+}
+
+// Two permission changes in one team must plan identically in either desired order.
+func TestPlanPropertyRepositoryPermissionOrder(t *testing.T) {
+	t.Parallel()
+
+	m := generatePropertyModel(nil)
+	m.actual.TeamRepositoryPermissions = []state.TeamRepositoryPermission{
+		{TeamSlug: "core", Owner: "acme", Name: "app", Permission: "pull"},
+		{TeamSlug: "core", Owner: "acme", Name: "lib", Permission: "pull"},
+	}
+	m.desired.Teams[0].Repositories = []config.TeamRepositorySpec{
+		{Owner: "acme", Name: "app", Permission: "push"},
+		{Owner: "acme", Name: "lib", Permission: "admin"},
+	}
+	reversed := m
+	reversed.desired.Teams = slices.Clone(m.desired.Teams)
+	reversed.desired.Teams[0].Repositories = []config.TeamRepositorySpec{
+		m.desired.Teams[0].Repositories[1],
+		m.desired.Teams[0].Repositories[0],
+	}
+
+	first, second := buildPropertyPlan(t, m), buildPropertyPlan(t, reversed)
+	if first.Summary.ExecutableActions != 2 {
+		t.Fatalf("executable actions = %d, want the two permission updates", first.Summary.ExecutableActions)
+	}
+	if !reflect.DeepEqual(first, second) {
+		t.Fatalf("desired permission order changed the report\n got %+v\nwant %+v", second.Actions, first.Actions)
 	}
 }
