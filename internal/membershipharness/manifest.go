@@ -21,7 +21,7 @@ func DecodeManifest(r io.Reader) (Manifest, error) {
 	}
 	data, err := io.ReadAll(io.LimitReader(r, maxManifestBytes+1))
 	if err != nil {
-		return Manifest{}, fmt.Errorf("read offline manifest: %w", err)
+		return Manifest{}, errors.New("unable to read manifest data")
 	}
 	if len(data) > maxManifestBytes {
 		return Manifest{}, errors.New("offline manifest exceeds 1 MiB limit")

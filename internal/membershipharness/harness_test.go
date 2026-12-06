@@ -2042,3 +2042,19 @@ func TestIncompleteSafetyEvidencePreventsCohortWrites(t *testing.T) {
 		})
 	}
 }
+
+type failedManifestReader struct {
+	err error
+}
+
+func (r failedManifestReader) Read([]byte) (int, error) {
+	return 0, r.err
+}
+
+func TestDecodeManifestDoesNotDiscloseReadErrors(t *testing.T) {
+	const sentinel = "ghp_synthetic_read_error_non_disclosing_test"
+	_, err := DecodeManifest(failedManifestReader{err: errors.New(sentinel)})
+	if err == nil || strings.Contains(err.Error(), sentinel) {
+		t.Fatalf("DecodeManifest error = %v, want a sanitized read failure", err)
+	}
+}
