@@ -157,9 +157,12 @@ preflight rather than a transaction guarantee.
 Octostate does not coordinate concurrent invocations. Each live
 `config apply` collects state once, plans in memory and then writes, so two
 applies against the same organization can interleave. The result can be
-failed writes, silent last-writer-wins, or a mix of both configs. The next
-apply of the current approved config corrects these, but the caller should
-prevent them.
+failed writes, silent last-writer-wins, or a mix of both configs. Applying
+the current approved config again reconciles supported create and update
+drift, but delete and remove drift is skipped: a team, membership,
+invitation, permission or repository that an older run created and the
+current config omits is left in place and needs separately reviewed cleanup.
+The caller should prevent the interleaving instead.
 
 Run at most one mutating apply per target organization at a time:
 
@@ -204,7 +207,7 @@ jobs:
         run: |
           git fetch origin main
           if [[ "$(git rev-parse origin/main)" != "$GITHUB_SHA" ]]; then
-            echo "main has moved past $GITHUB_SHA; a newer run applies it"
+            echo "main has moved past $GITHUB_SHA; skipping superseded apply"
             exit 0
           fi
           echo "current=true" >> "$GITHUB_OUTPUT"
@@ -222,6 +225,11 @@ jobs:
 The freshness check assumes every merge to `main` is an approved change and
 triggers this job. Adapt it to how the control repository records approval.
 
+Serialization and the freshness check are safety gates, not a delivery
+guarantee. If the latest approved run fails, is cancelled or is displaced from
+the queue, nothing applies that config automatically. Monitor apply runs and
+re-run the latest approved one when needed.
+
 Limits of this approach:
 
 - A concurrency group covers one repository. Other control repositories,
@@ -231,9 +239,12 @@ Limits of this approach:
 - Changes made outside that path can still land between collection and a
   write. Apply plans from fresh observations and `config apply --check` runs
   a preflight, but neither is a transaction.
-- A failed or interrupted apply can leave partial results. Recover by
-  reviewing the result and running a fresh `config plan`, then applying the
-  current approved config again.
+- A failed or interrupted apply can leave partial results. Review the result
+  and run a fresh `config plan`. Applying the current approved config again
+  reconciles supported create and update drift, but the plan reports
+  delete and remove drift as non-executable and apply skips it. Extra
+  memberships, invitations, permissions or resources then need separately
+  reviewed cleanup.
 - Nothing here gives transactional writes or organization-wide mutual
   exclusion.
 
