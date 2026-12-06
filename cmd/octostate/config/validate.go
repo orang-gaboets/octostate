@@ -48,17 +48,24 @@ func ValidateConfigCmd() *cobra.Command {
 }
 
 func validateConfig(configDir string) (gitopsconfig.ValidationReport, error) {
+	_, report, err := loadValidConfig(configDir)
+	return report, err
+}
+
+// loadValidConfig loads and validates a config directory, returning the
+// validation report and an exit-coded error when it is unusable.
+func loadValidConfig(configDir string) (gitopsconfig.OrganizationConfig, gitopsconfig.ValidationReport, error) {
 	cfg, err := gitopsconfig.LoadDir(configDir)
 	if err != nil {
-		return reportForLoadError(err), exitcode.New(1, err)
+		return cfg, reportForLoadError(err), exitcode.New(1, err)
 	}
 
 	report := gitopsconfig.Validate(cfg)
 	if !report.Valid {
-		return report, exitcode.New(validateExitCodeInvalidConfig, errors.New("configuration is invalid"))
+		return cfg, report, exitcode.New(validateExitCodeInvalidConfig, errors.New("configuration is invalid"))
 	}
 
-	return report, nil
+	return cfg, report, nil
 }
 
 func reportForLoadError(err error) gitopsconfig.ValidationReport {
