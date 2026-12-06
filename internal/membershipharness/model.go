@@ -66,7 +66,7 @@ type TargetStatus string
 const (
 	// TargetSatisfiedAbsent means complete evidence showed no direct membership.
 	TargetSatisfiedAbsent TargetStatus = "satisfied_absent"
-	// TargetCompleted means the simulated removal returned its expected status.
+	// TargetCompleted means the simulated mutation and its postconditions were verified.
 	TargetCompleted TargetStatus = "completed"
 	// TargetFailed means the simulated removal returned a fail-stop response.
 	TargetFailed TargetStatus = "failed"
@@ -330,5 +330,7 @@ const (
 	faultIdentityWrongID        fault = "identity_wrong_id"
 	faultDeleteLoginReassigned  fault = "delete_login_reassigned"
 	faultDeleteIdentityWrongID  fault = "delete_identity_wrong_id"
+	faultDeleteSuccessNoCommit  fault = "delete_success_no_commit"
+	faultControlSecondDelete    fault = "control_changed_on_second_delete"
 	faultSecondTargetChanged    fault = "second_target_changed_before_delete"
 )

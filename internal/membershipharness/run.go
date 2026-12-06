@@ -173,7 +173,6 @@ func executeDeletes(ctx context.Context, client *http.Client, manifest Manifest,
 			return removed, false
 		}
 		removed = append(removed, i)
-		result.Targets[i].Status = TargetCompleted
 		if !verifyRemoval(manifest, scenario, targets, removed, transport, result) {
 			return removed, false
 		}
@@ -208,7 +207,10 @@ func verifyTargetIdentity(ctx context.Context, client *http.Client, target Targe
 
 func verifyRemoval(manifest Manifest, scenario Scenario, targets []TargetCase, removed []int, transport *offlineTransport, result *CaseResult) bool {
 	result.DeleteRequests = transport.deleteRequestCount()
-	result.TargetRemoved = len(removed) > 0
+	result.TargetRemoved = false
+	for _, i := range removed {
+		result.Targets[i].Status = TargetUncertain
+	}
 	result.ControlsUnchanged = transport.controlsUnchanged()
 	if !result.ControlsUnchanged {
 		result.Status = StatusUncertain
@@ -229,6 +231,8 @@ func verifyRemoval(manifest Manifest, scenario Scenario, targets []TargetCase, r
 			result.Reason = "post_removal_state_unverified"
 			return false
 		}
+		result.Targets[i].Status = TargetCompleted
+		result.TargetRemoved = true
 	}
 	return true
 }

@@ -144,12 +144,14 @@ func (t *offlineTransport) delete(req *http.Request, index int, target TargetCas
 		return nil, timeoutError{}
 	}
 	if status == http.StatusNoContent {
-		t.targetPresent[target.Identity.ID] = false
-		delete(t.restoredMembership, target.Identity.ID)
+		if t.fault != faultDeleteSuccessNoCommit {
+			t.targetPresent[target.Identity.ID] = false
+			delete(t.restoredMembership, target.Identity.ID)
+		}
 		if t.fault == faultSecondTargetChanged && index == 0 {
 			t.changeSecondTargetRole()
 		}
-		if t.fault == faultControlChanged {
+		if t.fault == faultControlChanged || t.fault == faultControlSecondDelete && index == 1 {
 			t.changeControlRole()
 		}
 	}

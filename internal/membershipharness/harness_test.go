@@ -1016,10 +1016,47 @@ func TestControlMembershipIsRequiredForMutationAndVerifiedAfterward(t *testing.T
 		if result.Status != StatusUncertain || result.Reason != "control_state_changed" || result.DeleteRequests != 1 || result.RestoreRequests != 0 || result.ControlsUnchanged {
 			t.Fatalf("result = %#v, want control change after exactly one DELETE", result)
 		}
-		if result.Targets[0].Status != TargetCompleted || result.Targets[1].Status != TargetUnattempted || result.Targets[2].Status != TargetUnattempted {
-			t.Fatalf("target outcomes = %#v, want first completed and later targets unattempted", result.Targets)
+		if result.Targets[0].Status != TargetUncertain || result.Targets[1].Status != TargetUnattempted || result.Targets[2].Status != TargetUnattempted {
+			t.Fatalf("target outcomes = %#v, want first uncertain and later targets unattempted", result.Targets)
 		}
 	})
+}
+
+func TestDeleteCompletionRequiresVerifiedPostconditions(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		fault       fault
+		wantReason  string
+		wantStatus  []TargetStatus
+		wantDeletes int
+	}{
+		{name: "control changed after delete", fault: faultControlChanged, wantReason: "control_state_changed", wantStatus: []TargetStatus{TargetUncertain}, wantDeletes: 1},
+		{name: "success without removal", fault: faultDeleteSuccessNoCommit, wantReason: "post_removal_state_unverified", wantStatus: []TargetStatus{TargetUncertain}, wantDeletes: 1},
+		{name: "later mutation invalidates earlier outcome", fault: faultControlSecondDelete, wantReason: "control_state_changed", wantStatus: []TargetStatus{TargetUncertain, TargetUncertain, TargetUnattempted}, wantDeletes: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := validManifest()
+			scenario := scenarioByCohort(t, &manifest, CohortAppAll)
+			if len(tc.wantStatus) > 1 {
+				addTwoExtraTargets(t, scenario)
+			}
+			scenario.fault = tc.fault
+
+			report, err := RunOffline(context.Background(), manifest)
+			if err != nil {
+				t.Fatalf("RunOffline returned error: %v", err)
+			}
+			result := caseResult(t, report, string(CohortAppAll))
+			if result.Status != StatusUncertain || result.Reason != tc.wantReason || result.DeleteRequests != tc.wantDeletes || result.RestoreRequests != 0 || result.TargetRemoved {
+				t.Fatalf("result = %#v, want uncertain %q after %d DELETE(s), with no reset", result, tc.wantReason, tc.wantDeletes)
+			}
+			for i, want := range tc.wantStatus {
+				if got := result.Targets[i].Status; got != want {
+					t.Errorf("target %d removal status = %q, want %q", i, got, want)
+				}
+			}
+		})
+	}
 }
 
 func TestResetFailuresAreReportedWithoutRetry(t *testing.T) {
