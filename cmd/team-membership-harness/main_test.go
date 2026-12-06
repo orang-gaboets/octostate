@@ -71,6 +71,16 @@ func TestRunRequiresManifest(t *testing.T) {
 	}
 }
 
+func TestRunDoesNotEchoCredentialShapedManifestPath(t *testing.T) {
+	const sentinel = "ghp_synthetic_path_non_disclosing_test"
+	path := filepath.Join(t.TempDir(), sentinel)
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--manifest", path}, &stdout, &stderr)
+	if code != 2 || stdout.Len() != 0 || stderr.Len() == 0 || strings.Contains(stderr.String(), sentinel) {
+		t.Fatalf("missing manifest path = code %d stdout %q stderr %q, want safe diagnostic", code, stdout.String(), stderr.String())
+	}
+}
+
 func TestRunWithCanceledContextEmitsPartialJSONReport(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

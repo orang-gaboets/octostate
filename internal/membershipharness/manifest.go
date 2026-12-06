@@ -110,7 +110,7 @@ func LoadManifest(path string) (Manifest, error) {
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return Manifest{}, fmt.Errorf("open offline manifest: %w", err)
+		return Manifest{}, errors.New("unable to open manifest file")
 	}
 	defer func() { _ = f.Close() }()
 	return DecodeManifest(f)
