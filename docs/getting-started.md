@@ -58,6 +58,51 @@ $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($actual -ne $expected) { throw "checksum mismatch for $archive" }
 ```
 
+Releases built after build provenance was added also carry a signed GitHub
+build attestation for each archive. These checks need GitHub CLI v2.102.0 or
+later, which fixes known weaknesses in attestation identity matching. Replace
+the placeholders:
+
+```bash
+(
+set -euo pipefail
+tag='v<version>'
+archive='octostate_<version>_<platform-archive>'
+# Release identity: the immutable release binds the tag to its commit and assets.
+gh release verify "$tag" --repo orang-gaboets/octostate
+# Downloaded asset integrity against that immutable release.
+gh release verify-asset "$tag" "$archive" --repo orang-gaboets/octostate
+# Build provenance: built by the release workflow on main, from the tag's commit.
+commit=$(gh api "repos/orang-gaboets/octostate/commits/refs/tags/$tag" --jq .sha)
+[[ "$commit" =~ ^[0-9a-f]{40}$ ]] || {
+  echo "could not resolve the commit for $tag" >&2
+  exit 1
+}
+gh attestation verify "$archive" \
+  --repo orang-gaboets/octostate \
+  --cert-identity https://github.com/orang-gaboets/octostate/.github/workflows/release-please.yml@refs/heads/main \
+  --source-ref refs/heads/main \
+  --source-digest "$commit" \
+  --deny-self-hosted-runners
+echo "verified $archive"
+)
+```
+
+The block runs in a subshell with `set -euo pipefail`, so any failed check
+stops it without printing `verified`. The commit check matters: GitHub CLI
+skips the source digest comparison when `--source-digest` is empty.
+
+Each check answers a different question. The checksum shows the archive
+matches `checksums.txt`. `gh release verify` and `gh release verify-asset` show
+that the immutable release binds the tag to its commit and that the downloaded
+archive is one of its assets. The build attestation shows that Octostate's
+release workflow, running from `main` on a GitHub-hosted runner, built the
+archive. The release workflow refuses to package any commit other than the
+one it runs on, so the attested source digest is the release tag's commit. An
+attestation does not prove that the build is reproducible or free of
+vulnerabilities. Earlier releases, including v1.3.0, have no build
+attestation.
+
 If you prefer to build from source, install a pinned release with Go:
 
 ```bash
