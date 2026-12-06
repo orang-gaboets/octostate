@@ -43,6 +43,9 @@ documentation.
   `config/organization.yaml` contract.
 - [GitOps architecture](gitops/architecture.md) — package ownership and
   command data flow.
+- [Design decisions](design-decisions.md) - why the engine is declarative,
+  scoped to one organization, incrementally adoptable, deterministic,
+  plan-first, and conservative, and the tradeoffs of each choice.
 
 ## Building control-repository automation
 
@@ -65,6 +68,8 @@ documentation.
   evidence and readiness checks.
 - [Contributor showcase](maintainers/contributors.md) — how the generated
   README contributor section is maintained.
+- [Actions Watcher](maintainers/actions-watcher.md) — event-only workflow
+  incident tracking, its GitHub App setup, and its delivery limits.
 
 ## Contributing
 
