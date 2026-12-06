@@ -49,6 +49,15 @@ baseline validation guide.
 - Documentation-only changes: verify links, file paths, and documented commands
   against the maintainer guide.
 
+## Issue and Pull-Request Metadata
+
+When creating an issue or pull request, follow
+[Issue and pull-request metadata](CONTRIBUTING.md#issue-and-pull-request-metadata):
+set existing labels, the milestone where it applies, and the issue type and
+priority, then read them back. Report any field you could not set or verify.
+Never create labels or milestones, and never apply automation-owned or
+release-control labels.
+
 ## Optional Graphify Workflow
 
 Graphify is optional. Use it when architecture exploration, dependency tracing,
