@@ -296,7 +296,11 @@ rule catalog; the policy and its tooling are owned by the caller.
 2. **Take the policy from a trusted source.** Load the policy from a location a
    config proposal cannot modify or disable, such as the default branch of a
    separate repository or a pinned, reviewed revision. Policy files changed in
-   the same PR must not be the ones that judge it.
+   the same PR must not be the ones that judge it. The enforcement workflow,
+   policy evaluator, Octostate executable, and approval verification must also
+   come from trusted, reviewed sources that the proposal cannot modify or
+   bypass. Restrict privileged apply to that trusted workflow and fail closed if
+   the policy result or approval evidence cannot be verified.
 3. **Bind both identities to the approval.** Record the export's
    `desired_config_identity` and an identity of the policy you evaluated, such
    as its commit SHA or content digest, with the review result.

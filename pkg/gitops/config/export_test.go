@@ -22,7 +22,7 @@ func exportYAML(t *testing.T, source string) []byte {
 	if err := yaml.Unmarshal([]byte(source), &cfg); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	out, err := ExportJSON(NormalizeDesiredState(cfg))
+	out, err := ExportJSON(cfg)
 	if err != nil {
 		t.Fatalf("ExportJSON: %v", err)
 	}
@@ -189,8 +189,47 @@ teams:
 	// Team privacy is a plain string, so an omitted privacy is exported as the
 	// empty string that the planner treats as unmanaged.
 	team := doc.Config["teams"].([]any)[0].(map[string]any)
-	if privacy, present := team["privacy"]; present && privacy != "" {
-		t.Errorf("omitted team privacy exported as %#v, want absent or empty", privacy)
+	if privacy, present := team["privacy"]; !present || privacy != "" {
+		t.Errorf("omitted team privacy exported as (%#v, present=%t), want present empty string", privacy, present)
+	}
+}
+
+func TestExportJSONKeepsExplicitValuesAndOmitsSameOrgOwner(t *testing.T) {
+	t.Parallel()
+
+	doc := decodeExport(t, exportYAML(t, `
+organization: org-a
+members:
+  - username: alice
+    role: member
+invites:
+  - email: new@example.com
+    role: direct_member
+repositories:
+  - name: app
+    owner: org-a
+    visibility: private
+    is_template: false
+teams:
+  - slug: platform
+    name: Platform
+    privacy: secret
+`))
+
+	repository := doc.Config["repositories"].([]any)[0].(map[string]any)
+	if _, present := repository["owner"]; present {
+		t.Errorf("owner equal to the organization is exported as %#v, want omitted", repository["owner"])
+	}
+	if value, present := repository["is_template"]; !present || value != false {
+		t.Errorf("is_template = (%#v, present=%t), want explicit false", value, present)
+	}
+	invite := doc.Config["invites"].([]any)[0].(map[string]any)
+	if invite["email"] != "new@example.com" {
+		t.Errorf("invites[0].email = %#v, want new@example.com", invite["email"])
+	}
+	team := doc.Config["teams"].([]any)[0].(map[string]any)
+	if team["privacy"] != "secret" {
+		t.Errorf("team privacy = %#v, want secret", team["privacy"])
 	}
 }
 

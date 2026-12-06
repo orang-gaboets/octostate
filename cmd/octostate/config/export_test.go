@@ -83,6 +83,21 @@ members:
 	}
 }
 
+func TestExportConfigCmdLoadFailureExitsOneWithoutStdout(t *testing.T) {
+	t.Parallel()
+
+	configDir := t.TempDir()
+	writeOrganizationYAML(t, configDir, "organization: [unclosed\n")
+
+	stdout, _, err := runExport(t, "--config-dir", configDir)
+	if code, ok := exitcode.Code(err); !ok || code != 1 {
+		t.Fatalf("exit code = %d, %t (err %v); want 1 for a load failure", code, ok, err)
+	}
+	if stdout != "" {
+		t.Fatalf("load failure wrote to stdout: %q", stdout)
+	}
+}
+
 func TestExportConfigCmdRejectsUnsupportedFormat(t *testing.T) {
 	t.Parallel()
 
