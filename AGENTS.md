@@ -55,8 +55,9 @@ When creating an issue or pull request, follow
 [Issue and pull-request metadata](CONTRIBUTING.md#issue-and-pull-request-metadata):
 set existing labels, the milestone where it applies, and the issue type and
 priority, then read them back. Report any field you could not set or verify.
-Never create labels or milestones, and never apply automation-owned or
-release-control labels.
+Never create labels. Create a milestone only with maintainer approval.
+Leave automation-owned labels to their automation. Apply `release: ready`
+only as an authorized maintainer.
 
 ## Optional Graphify Workflow
 
