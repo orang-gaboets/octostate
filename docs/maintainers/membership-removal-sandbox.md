@@ -62,8 +62,10 @@ private person. The owner logins in the ownership table are the public
 maintainer accounts. They are not removal targets.
 
 Record consent for the removal target privately with the provisioning
-maintainer. Do not copy that record into this repository, an issue, or a
-pull request.
+maintainer. That consent covers addition to and removal from the fixture
+teams during an authorized window. It also states that no credential of
+the participant is used. Do not copy the consent record into this
+repository, an issue, or a pull request.
 
 ### Organization
 
@@ -165,18 +167,21 @@ is installed. The token is not generated yet. The installation excludes
 The classic PAT cohort is deferred. Record that deferral on #352. Do not
 generate this token under #407.
 
-Unblock the cohort only with a dedicated account that owns no
-organization and is team maintainer of `fixture-classic-pat` only. The
-token is a classic personal access token with exactly the `write:org`
-scope. The token expires in 30 days or fewer. On the readiness pass, read
-the `X-OAuth-Scopes` response header and require the value `write:org`.
+Unblock the cohort only with a dedicated identity. That identity has no
+access to production `orang-gaboets` and no membership in any other
+organization. Pin the actor's numeric user ID before any PAT check. The
+role is team maintainer of `fixture-classic-pat` only. The token is a
+classic personal access token with exactly the `write:org` scope. The
+token expires in 30 days or fewer. On the readiness pass, read the
+`X-OAuth-Scopes` response header and require the value `write:org`.
 
-Do not use `FerdiHS` or `hansenidden18` for this cohort. An owner produces
-owner-level results. A classic token is not limited to this organization.
-Do not widen the scope to `admin:org` or `repo` when the minimum scope is
-insufficient. Record the gap on #352 instead.
+Do not substitute a personal owner token. Do not use `FerdiHS` or
+`hansenidden18` for this cohort. An owner produces owner-level results.
+A classic token is not limited to this organization. Do not widen the
+scope to `admin:org` or `repo` when the minimum scope is insufficient.
+Record the gap on #352 instead.
 
-This account must not be an owner. It must not maintain `fixture-app-all`
+This identity must not be an owner. It must not maintain `fixture-app-all`
 or `fixture-app-selected`.
 
 ## Credential storage
@@ -234,6 +239,13 @@ is deferred. Do not run a cohort while a reset is unfinished.
 test. Use it after an authorized removal under #352, or when a read
 shows drift from the pinned baseline.
 
+Do not reset or clean up automatically after an uncertain write. Stop.
+Investigate. Obtain explicit recovery authorization before you restore
+anything. Restore only the exact pinned removal target, and only after
+the result is confirmed. Recheck consent before that restoration. When
+consent is withdrawn, invalidate the cohort. Do not restore that
+membership.
+
 The pinned baseline, after the membership IDs are filled in, is:
 
 - Keep `fixture-selected` and `fixture-excluded` empty and private.
@@ -248,7 +260,8 @@ Reset the fixtures in this order:
 
 1. Stop. Do not start another cohort.
 2. Read the live owners, repositories, and team memberships.
-3. Re-add the pinned removal-target user ID as a direct member where the
+3. When the prior result is confirmed and consent still stands, re-add
+   the pinned removal-target user ID as a direct member where the
    baseline requires that membership.
 4. Confirm each control-member user ID is still on its team.
 5. When consent still stands, confirm the removal target's organization
@@ -281,9 +294,28 @@ Use this order:
 | Credentials | TODO. The classic PAT cohort stays deferred. |
 | Read-only readiness evidence | TODO. Link the redacted result to #352 when it exists. |
 
+## App credential verification
+
+Pin each App ID and installation ID in the fixture manifest before you
+treat that cohort as ready.
+
+Verify the installation binding with App authentication. The installation
+must be on `octostate-integration-sandbox` and on no other organization.
+Then verify the actual execution token. Confirm its organization
+permissions, repository scope, and expiry. `octostate-test-all` must
+cover every repository in this organization. `octostate-test-selected`
+must include `fixture-selected` and exclude `fixture-excluded`. Fail
+closed when any of those facts is missing, conflicting, or expired.
+
+An owner may collect separately authorized administrative read-only
+evidence. That evidence does not replace execution-token evidence. Do
+not add permissions to the execution credential in order to collect
+evidence.
+
 ## Read-only readiness pass
 
-Run this pass only as a read. Do not DELETE a membership.
+Run this pass only as a read. Do not DELETE a membership. The pass does
+not authorize a membership write, including an expected-failure DELETE.
 
 1. Read credentials from the credential store. Do not pass a secret on
    the command line.
@@ -322,6 +354,7 @@ put a secret or a private-person login in the row.
 
 | Date | Item | Record |
 | --- | --- | --- |
+| 2026-12-09 | Numeric fixture IDs | Still TODO. The provisioning maintainer reports the remaining setup is in place apart from collecting and verifying these IDs. Do not treat that report as the readiness pass. |
 | 2026-12-05 | Classic PAT cohort | Deferred. Record the deferral on #352. |
 | 2026-12-05 | Public fixture | TODO. Both repositories stay private. |
 | 2026-12-03 | Paid Enterprise, Enterprise Managed Users, and GitHub Enterprise Server | Deferred. |
