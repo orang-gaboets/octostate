@@ -168,8 +168,9 @@ is installed. The token is not generated yet. The installation excludes
 
 ### Classic PAT
 
-The classic PAT cohort is deferred. Record that deferral on #352. Do not
-generate this token under #407.
+The classic PAT cohort is deferred. Leave the actor ID, the control ID,
+and the membership role unresolved. Those gaps do not block the two App
+cohorts. Do not generate this token under #407.
 
 Unblock the cohort only with a dedicated identity. That identity has no
 access to production `orang-gaboets` and no membership in any other
@@ -301,32 +302,101 @@ Use this order:
 
 ## Remaining owner-side credential checks
 
-This is the only remaining credential checklist. The 2026-12-09 owner
-read does not close it. That read is not a go decision, an
-implementation approval, a release approval, or authorization for a
-membership write, including an expected-failure DELETE.
+Run this once for the two App cohorts. Do one cohort at a time, App-all
+then App-selected. This pass is read-only. It is not a go decision and
+it does not authorize a membership write, including an expected-failure
+DELETE.
 
 Keep credentials in the credential store. Do not pass a secret on the
-command line. Do not use a fallback credential. Do not expand
-permissions. Fail closed when a result is missing, conflicting, or
-expired.
+command line. Do not print a JWT or a token. Do not use a fallback
+credential. Do not expand permissions. Fail closed when a result is
+missing, conflicting, or expired.
 
-1. Verify App-JWT identity and active installation binding to the pinned
-   IDs. Then verify the actual fixed execution-token permissions,
-   repository scope, and expiry and runway, separately for each cohort.
-2. Verify eligibility reads with the actual credentials. Include
-   complete hierarchy and member pagination, explicit directness, the
-   pinned identities, and external-management handling. Resolve
-   secret-team eligibility before any write.
-3. Confirm participant consent privately, including the removal and
-   restoration windows. Complete and review the offline safety gate in
-   #408 and #414.
-4. Obtain a separate target-specific authorization for each live DELETE.
-   Name the pinned IDs, the effect, the window, and the recovery plan.
-   Serialize execution. Stop on failure or uncertainty. Investigate with
-   read-only checks. Prohibit automatic cleanup and fallback. Restore
-   only the exact target after a confirmed outcome, renewed consent, and
-   separate recovery authorization.
+| Cohort | App ID | Installation ID | Repository selection |
+| --- | --- | --- | --- |
+| App-all | `6061540` | `189197055` | all. Include `1483782143` and `1483782546`. |
+| App-selected | `6061550` | `189197145` | selected. Include `1483782143`. Exclude `1483782546`. |
+
+### Either owner, without the App key
+
+These checks do not need Ferdi's private key or the consent record.
+
+1. Read the organization, both repositories, and both App teams with
+   your own owner login.
+2. Expect the pinned IDs, private empty repositories, secret team
+   privacy, a null parent, and no children.
+3. Record the date, the operator, and the observed IDs. Stop on a
+   mismatch. Do not repair it.
+
+This read does not prove installation binding, token permissions,
+directness, or secret-team eligibility.
+
+### App key holder
+
+These checks need the App private key from Ferdi's credential store.
+Repeat them for each row in the table above. Send
+`X-GitHub-Api-Version: 2022-11-28` on every read.
+
+1. Build an App JWT from that private key.
+2. `GET /orgs/octostate-integration-sandbox/installation` with the JWT.
+   Expect `id`, `app_id`, and `account.id` to match the row and
+   `364924275`. Expect `suspended` false and `repository_selection` to
+   match the row. Stop on any other result. Do not mint a token after a
+   mismatch.
+3. Mint one installation token for that installation. Do not refresh it
+   during the pass. Expect members write and metadata read, and no other
+   permission. Expect `expires_at` to cover the whole pass. Stop if a
+   permission is missing or extra, or if the runway is too short. Do not
+   mint a replacement in this pass.
+4. `GET /installation/repositories` with that same token. Expect the
+   repository IDs in the row, including an exclusion where the row names
+   one. Stop on any other set.
+5. With that same token, list the members of team `21011467` for App-all
+   or team `21011477` for App-selected. Then read the membership for user
+   `156521721`. Resolve the login only in the private session, and do
+   not record it. Expect role `member`, state `active`, and raw
+   `inherited` false. Expect a null parent, no children, and privacy
+   `secret`. Expect `92571864` still present. Stop if `inherited` is
+   missing, null, or true, if a page is incomplete, or if the control is
+   absent.
+6. Record privacy `secret` and leave secret-team eligibility unresolved.
+   The offline harness rejects secret teams. A successful read does not
+   make a secret team eligible for a write.
+
+### Consent
+
+The provisioning maintainer confirms, in private, that consent covers
+removal and restoration in an authorized window and that no participant
+credential is used. Do not copy that confirmation into the repository,
+the log, or #352. The App-key reads do not require it. Any later write
+does.
+
+### Evidence
+
+Post only these fields on #352: date, operator, cohort, App ID,
+installation ID, account ID, `repository_selection`, permission names,
+`expires_at`, repository IDs, team ID, user ID `156521721`, role, raw
+`inherited`, parent, child count, privacy, and the sentence
+`no membership removal performed`.
+
+### Offline gate
+
+[#414](https://github.com/orang-gaboets/octostate/pull/414) is merged.
+It does not complete
+[#408](https://github.com/orang-gaboets/octostate/issues/408). From a
+checkout of `main` that contains that merge, run:
+
+```bash
+go run ./cmd/team-membership-harness \
+  --manifest testdata/team-membership-harness/v1/manifest.json
+```
+
+Expect exit 0. The command does not contact GitHub. Its synthetic
+manifest is not this sandbox. An offline pass does not clear the
+secret-team conflict above and does not authorize a live write.
+
+A later DELETE still needs a separate target-specific authorization
+under #352. This checklist does not include one.
 
 ## Deviations and blocked decisions
 
@@ -335,6 +405,8 @@ put a secret or a private-person login in the row.
 
 | Date | Item | Record |
 | --- | --- | --- |
+| 2026-12-09 | Offline safety gate | #414 is merged. It does not complete #408. |
+| 2026-12-09 | Classic PAT gaps | Actor ID, control ID, and membership role stay unresolved. They do not block the two App cohorts. |
 | 2026-12-09 | Owner-side baseline | Administrative read only. Metadata read is an observed deviation. Necessity has not been established. No permission expansion. `92571864` is the protected retained control for both App cohorts. Directness evidence remains outstanding. See the [owner-side baseline](https://github.com/orang-gaboets/octostate/issues/352#issuecomment-7554352001). |
 | 2026-12-09 | Classic PAT cohort | Deferred. Leave `fixture-classic-pat` unchanged. |
 | 2026-12-09 | Public fixture | Deferred. Keep both repositories private. |
