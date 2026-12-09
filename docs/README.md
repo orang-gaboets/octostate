@@ -55,6 +55,8 @@ documentation.
 ## Developing or maintaining Octostate
 
 - [Development](maintainers/development.md) — local setup, checks, and testing.
+- [Team membership removal offline harness](maintainers/team-membership-removal-harness.md) —
+  Phase 1 local safety simulations and gates before any live work.
 - [Code scanning and Code Quality](maintainers/code-scanning.md) — how
   repository-managed CodeQL security scanning and GitHub-managed Code Quality
   analysis differ, and how to triage a failure in each.
