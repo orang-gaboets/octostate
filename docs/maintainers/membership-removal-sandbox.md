@@ -77,13 +77,13 @@ repository, an issue, or a pull request.
 
 ### Repositories
 
-Both repositories are empty and private. Their numeric IDs are not
-pinned.
+Both repositories are private and empty. A read-only pass on 2026-12-08
+confirmed that.
 
 | Name | Role | Numeric ID |
 | --- | --- | --- |
-| `fixture-selected` | Selected by `octostate-test-selected` | TODO |
-| `fixture-excluded` | Excluded from that installation | TODO |
+| `fixture-selected` | Selected by `octostate-test-selected` | `1483782143` |
+| `fixture-excluded` | Excluded from that installation | `1483782546` |
 
 Public-fixture validation from #352 is unresolved. Do not add a public
 repository until #352 records that decision. The decision is TODO.
@@ -139,9 +139,10 @@ organization.
 
 ## ID allowlist
 
-The allowlist is the numeric IDs in the fixture manifest. The only pinned
-value today is organization ID `364924275`. Every other ID is `TODO`.
-Add an ID only by editing that manifest.
+The allowlist is the numeric IDs in the fixture manifest. Pinned values
+are organization ID `364924275`, repository `1483782143`, and repository
+`1483782546`. Every other ID is `TODO`. Add an ID only by editing that
+manifest.
 
 Do not put a token, a private key, a client secret, a private-person
 login, or a consent note in the manifest.
@@ -290,7 +291,7 @@ Use this order:
 | Consent | TODO. Private record with the provisioning maintainer. |
 | Organization ID and plan | Pinned. ID `364924275`, GitHub Free. Repeat the check at readiness. |
 | App installation | TODO. The Apps exist. The installations do not. |
-| Fixture population and IDs | TODO. Names exist. IDs, members, and the public fixture do not. |
+| Fixture population and IDs | Repo IDs pinned. Team IDs, members, and the public fixture are TODO. |
 | Credentials | TODO. The classic PAT cohort stays deferred. |
 | Read-only readiness evidence | TODO. Link the redacted result to #352 when it exists. |
 
@@ -354,7 +355,8 @@ put a secret or a private-person login in the row.
 
 | Date | Item | Record |
 | --- | --- | --- |
-| 2026-12-09 | Numeric fixture IDs | Still TODO. The provisioning maintainer reports the remaining setup is in place apart from collecting and verifying these IDs. Do not treat that report as the readiness pass. |
+| 2026-12-09 | Remaining fixture IDs | Team, user, App, and installation IDs are still TODO. |
+| 2026-12-08 | Partial readiness read | Repo IDs and repo access verified. Team, App, and installation items stay blocked pending owner and App-authenticated reads. See the [partial readiness comment](https://github.com/orang-gaboets/octostate/issues/352#issuecomment-7535964342). |
 | 2026-12-05 | Classic PAT cohort | Deferred. Record the deferral on #352. |
 | 2026-12-05 | Public fixture | TODO. Both repositories stay private. |
 | 2026-12-03 | Paid Enterprise, Enterprise Managed Users, and GitHub Enterprise Server | Deferred. |
