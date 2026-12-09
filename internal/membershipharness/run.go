@@ -718,6 +718,9 @@ func validatePATCredential(scenario Scenario, deadline time.Time) string {
 	if *pat.SSORequired && !*pat.SSOAuthorized {
 		return "pat_sso_not_authorized"
 	}
+	if pat.ExpiresAt.IsZero() {
+		return "pat_expiry_missing"
+	}
 	if !pat.ExpiresAt.After(deadline.Add(expiryWindow)) {
 		return "pat_expiry_runway_insufficient"
 	}

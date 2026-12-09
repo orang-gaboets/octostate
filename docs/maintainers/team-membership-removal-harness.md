@@ -84,15 +84,16 @@ mutation. Before each DELETE, it rechecks the target's membership and hierarchy
 against the revalidation snapshot and resolves the login to the pinned numeric
 user ID. It builds the numeric-ID route, refuses redirects, and stops on failed
 or uncertain outcomes without retries, alternate routes, or automatic cleanup.
-It verifies that the target was removed while the control membership was
-preserved, checks the repeated preflight as a no-op, and restores only under the
-separate synthetic reset authorization. Before each restore, it freshly resolves
-the login to a numeric user ID and requires that ID to match the pinned target.
-After each successful restore response, it verifies the target and retained
-controls before attempting another reset. A mismatch or uncertain postcondition
-stops the remaining resets. A complete, consistent absence is reported as
-satisfied without a DELETE; a generic 404 or incomplete view remains unresolved.
-Removal and reset outcomes are recorded per target so a partial reset identifies
+In this offline model, it derives postconditions from the simulator's in-memory
+state: that the target was removed, the control membership was preserved, and a
+repeated preflight is a no-op. It restores only under the separate synthetic
+reset authorization. Before each restore, it freshly resolves the login to a
+numeric user ID and requires that ID to match the pinned target. After each
+successful restore response, the model checks the target and retained controls
+before attempting another reset. A mismatch or uncertain postcondition stops
+the remaining resets. A complete, consistent absence is reported as satisfied
+without a DELETE; a generic 404 or incomplete view remains unresolved. Removal
+and reset outcomes are recorded per target so a partial reset identifies
 completed, failed or uncertain, and unattempted targets.
 
 The manifest supplies already-decoded evidence for member lists, targeted
@@ -126,9 +127,21 @@ the following are reviewed and satisfied:
   Issue #352 and approve the specific live test design.
 - Every individual live operation has an explicit, exact authorization bound
   to the organization, team, user, operation, and time window.
+- A live implementation uses a trusted clock for authorization-window and
+  credential-expiry checks; the manifest's `evaluation_time` is only a
+  deterministic offline input.
 - The live design includes cross-process serialization, immediate live
-  revalidation, fail-stop handling, and explicit recovery for uncertain or
-  partial outcomes.
+  revalidation, and a read-back after every successful DELETE and restore to
+  verify the target and retained controls before another write. It also
+  requires fail-stop handling and explicit recovery for uncertain or partial
+  outcomes.
+- Issue #407 currently defers the classic PAT cohort. The synthetic
+  `write:org` evidence does not establish the real `X-OAuth-Scopes` response or
+  endpoint acceptance; verify the exact scope, actor, role, and SSO behavior
+  before any live PAT test.
+- The offline gate rejects secret teams as required by Issue #408's negative
+  cases. Issue #407's proposed secret fixture teams must be reconciled with
+  that eligibility rule before live testing.
 
 Offline simulation provides feasibility evidence only. It cannot clear these
 gates or authorize a live mutation. Issue #352 remains the go/no-go decision

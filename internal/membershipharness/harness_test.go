@@ -463,9 +463,10 @@ func TestPATMaintainerMayBeDistinctNonTargetMemberInItsCohort(t *testing.T) {
 
 func TestOfflineEligibilityRejectsCredentialEvidenceOutsideApprovedCeilings(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		cohort CredentialCohort
-		mutate func(*Scenario)
+		name       string
+		cohort     CredentialCohort
+		mutate     func(*Scenario)
+		wantReason string
 	}{
 		{name: "wrong App ID", cohort: CohortAppAll, mutate: func(s *Scenario) { s.Credential.App.AppID += 10 }},
 		{name: "wrong installation ID", cohort: CohortAppAll, mutate: func(s *Scenario) { s.Credential.App.InstallationID += 10 }},
@@ -498,6 +499,7 @@ func TestOfflineEligibilityRejectsCredentialEvidenceOutsideApprovedCeilings(t *t
 		{name: "PAT lacks safety runway", cohort: CohortClassicPAT, mutate: func(s *Scenario) {
 			s.Credential.PAT.ExpiresAt = s.Targets[0].Authorization.WindowEnd.Add(30 * time.Second)
 		}},
+		{name: "PAT expiry missing", cohort: CohortClassicPAT, mutate: func(s *Scenario) { s.Credential.PAT.ExpiresAt = time.Time{} }, wantReason: "pat_expiry_missing"},
 		{name: "PAT expires before reset window", cohort: CohortClassicPAT, mutate: func(s *Scenario) {
 			s.Targets[0].ResetAuthorization.WindowEnd = s.Targets[0].Authorization.WindowEnd.Add(30 * time.Second)
 			s.Credential.PAT.ExpiresAt = s.Targets[0].Authorization.WindowEnd.Add(time.Minute)
@@ -523,8 +525,8 @@ func TestOfflineEligibilityRejectsCredentialEvidenceOutsideApprovedCeilings(t *t
 				t.Fatalf("RunOffline returned error: %v", err)
 			}
 			result := caseResult(t, got, string(tc.cohort))
-			if result.Status != StatusIneligible || result.DeleteRequests != 0 {
-				t.Fatalf("result = %#v, want ineligible with zero DELETEs", result)
+			if result.Status != StatusIneligible || result.DeleteRequests != 0 || (tc.wantReason != "" && result.Reason != tc.wantReason) {
+				t.Fatalf("result = %#v, want ineligible with zero DELETEs and reason %q", result, tc.wantReason)
 			}
 		})
 	}
@@ -1394,6 +1396,7 @@ func TestMissingImmediateRevalidationStopsBeforeMutation(t *testing.T) {
 }
 
 func TestMutationFailuresStopWithoutRetryFallbackOrAutomaticRestore(t *testing.T) {
+	var timeoutReport *Report
 	for _, tc := range []struct {
 		name              string
 		fault             fault
@@ -1421,10 +1424,21 @@ func TestMutationFailuresStopWithoutRetryFallbackOrAutomaticRestore(t *testing.T
 			if result.Status != tc.wantStatus || result.DeleteRequests != 1 || result.RestoreRequests != 0 || result.TargetRemoved != tc.wantTargetRemoved {
 				t.Fatalf("result = %#v, want status %q, one DELETE, and no automatic restore", result, tc.wantStatus)
 			}
+			if tc.fault == faultTimeoutBeforeCommit || tc.fault == faultTimeoutAfterCommit {
+				if timeoutReport == nil {
+					reportCopy := got
+					timeoutReport = &reportCopy
+				} else if !reflect.DeepEqual(*timeoutReport, got) {
+					t.Fatalf("timeout reports differ: first=%#v current=%#v", *timeoutReport, got)
+				}
+			}
 			if tc.fault == faultHTTP403 && result.Reason != "offline_http_403" {
 				t.Fatalf("403 reason = %q, want offline-scoped reason", result.Reason)
 			}
 		})
+	}
+	if timeoutReport == nil {
+		t.Fatal("timeout fault cases did not run")
 	}
 }
 
