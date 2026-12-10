@@ -62,6 +62,9 @@ documentation.
   analysis differ, and how to triage a failure in each.
 - [Live integration sandbox](maintainers/live-integration-sandbox.md) — the
   dedicated `octostate-test` sandbox contract, verification, and recovery.
+- [Membership removal sandbox](maintainers/membership-removal-sandbox.md) —
+  the isolated `octostate-integration-sandbox` manifest, allowlist, and
+  runbook for #407.
 - [Releases](maintainers/releases.md) — release automation and maintainer
   procedures.
 - [Release readiness](maintainers/release-readiness.md) — release validation
