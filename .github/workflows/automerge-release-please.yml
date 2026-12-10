@@ -32,6 +32,12 @@ jobs:
       !github.event.pull_request.draft &&
       startsWith(github.event.pull_request.head.ref, 'release-please--branches--') &&
       github.event.pull_request.user.type == 'Bot'
+    # The release App key lives in this environment, which only main may use.
+    # pull_request_target runs are evaluated against the default branch, so
+    # they match. The environment scopes the credential; it is not a deployment.
+    environment:
+      name: release
+      deployment: false
     runs-on: ubuntu-latest
     steps:
       - name: Generate GitHub App token
