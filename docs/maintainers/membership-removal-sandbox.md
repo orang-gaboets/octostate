@@ -256,11 +256,10 @@ test. Use it after an authorized removal under #352, or when a read
 shows drift from the pinned baseline.
 
 Do not reset or clean up automatically after an uncertain write. Stop.
-Investigate. Obtain explicit recovery authorization before you restore
-anything. Restore only the exact pinned removal target, and only after
-the result is confirmed. Recheck consent before that restoration. When
-consent is withdrawn, invalidate the cohort. Do not restore that
-membership.
+Investigate. Every restoration, including drift recovery and recovery
+after a confirmed removal, needs its own target-specific authorization
+under #352. Restore only the exact pinned removal target. When consent
+is withdrawn, invalidate the cohort. Do not restore that membership.
 
 The pinned baseline, after the membership IDs are filled in, is:
 
@@ -280,7 +279,8 @@ Reset the fixtures in this order:
 
 1. Stop. Do not start another cohort.
 2. Read the live owners, repositories, and team memberships.
-3. When the prior result is confirmed and consent still stands, re-add
+3. Only after separate target-specific recovery authorization under
+   #352, confirmation of the prior result, and renewed consent, re-add
    the pinned removal-target user ID as a direct member where the
    baseline requires that membership.
 4. Confirm each control-member user ID is still on its team.
@@ -370,18 +370,23 @@ When it does not, the steps below are the read that records it.
    Expect: the repository result in the row.
    Record: cohort and the repository IDs returned.
    Fail closed: stop when the set differs from the row.
-5. Membership directness. This needs Ferdi's local credentials.
+5. Fresh #408 eligibility. This needs Ferdi's local credentials. It is
+   not an additional live test under #407. Directness is already
+   required here.
    Command: with that same token, read the membership of user
-   `156521721` on the row's team. Resolve the login only in the private
-   session. Also read the team.
-   Expect: role `member` for `156521721`, role `maintainer` for
-   `92571864`, REST privacy `closed`, `parent: null`, and either raw
-   `inherited: false` or GraphQL `IMMEDIATE`.
-   Record: cohort, team ID, both user IDs, both roles, privacy, parent,
-   and the directness value. Do not record the login.
-   Fail closed: stop if a page is incomplete, if either ID is absent,
-   if privacy is not `closed`, or if neither directness value is
-   present. Do not infer directness from the member listing.
+   `156521721` on the row's team, and read that team's children now.
+   Resolve the login only in the private session.
+   Expect: state `active`, role `member` for `156521721`, role
+   `maintainer` for `92571864`, REST privacy `closed`, `parent: null`,
+   a fresh child list of zero, and either raw `inherited: false` or
+   GraphQL `IMMEDIATE`.
+   Record: cohort, team ID, both user IDs, both roles, state, privacy,
+   parent, child count, and the directness value. Do not record the
+   login.
+   Fail closed: stop on a mismatch or when any of that evidence is
+   unavailable, including parent, roles, state, the fresh child list,
+   and directness. Do not reuse the 2026-12-09 child list for this
+   gate. Do not infer directness from the member listing.
 6. Secret-team eligibility. Hansen can run the privacy read himself.
    The eligibility conclusion still needs the directness result from
    step 5.
@@ -425,9 +430,9 @@ Expect exit 0. The command does not contact GitHub. Its synthetic
 manifest is not this sandbox. An offline pass does not establish live
 eligibility.
 
-Later DELETE work. A membership removal still needs a separate
-target-specific authorization under #352. This checklist does not
-include a DELETE or a restoration.
+Later DELETE work. A membership removal, and every restoration, needs
+its own target-specific authorization under #352. Drift recovery is
+included. This checklist does not perform either write.
 
 ## Deviations and blocked decisions
 
