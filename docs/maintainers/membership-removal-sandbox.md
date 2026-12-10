@@ -65,9 +65,10 @@ maintainer accounts. They are not removal targets.
 Record consent for the removal target privately with the provisioning
 maintainer. That consent covers addition to and removal from the two App
 teams during an authorized window, including restoration. It also states
-that no credential of the participant is used. Consent remains private
-and pending confirmation. Do not copy the consent record into this
-repository, an issue, or a pull request.
+that no credential of the participant is used. The provisioning
+maintainer reports that this private prerequisite is handled. The
+consent record is not published. Do not copy it into this repository,
+an issue, or a pull request.
 
 ### Organization
 
@@ -79,8 +80,9 @@ repository, an issue, or a pull request.
 
 ### Repositories
 
-Both repositories are private and empty. A read-only pass on 2026-12-08
-confirmed that.
+Both repositories are private. A read-only pass on 2026-12-08 confirmed
+that they are empty. An owner read on 2026-12-10 reconfirmed that they
+are private and not archived. That read did not repeat the empty check.
 
 | Name | Role | Numeric ID |
 | --- | --- | --- |
@@ -91,8 +93,12 @@ Public-fixture testing is deferred. Keep both repositories private.
 
 ### Teams
 
-The teams are standalone. Team privacy is secret. No team has a parent.
-No team has a child.
+The teams are standalone. `fixture-app-all` and `fixture-app-selected`
+are visible. Their REST privacy is `closed`. `fixture-classic-pat`
+stays secret. An owner read on 2026-12-10 reconfirmed `parent: null` for
+the two App teams and for the classic PAT team. The empty child list is
+the 2026-12-09 baseline. It was not a fresh child-list read on
+2026-12-10.
 
 | Slug | Credential cohort | Team ID | Control member user ID |
 | --- | --- | --- | --- |
@@ -102,10 +108,11 @@ No team has a child.
 
 The removal-target user ID is `156521721`.
 
-That ID is an active ordinary organization member. On 2026-12-09 it was
-an active member of `fixture-app-all` and `fixture-app-selected`. The
-classic PAT team returned only `92571864`. Leave that team unchanged.
-Do not write a login or a name for `156521721`.
+An owner read on 2026-12-10 listed that ID as a member of
+`fixture-app-all` and `fixture-app-selected`. The same read listed
+`92571864` as maintainer of each App team. Do not infer directness from
+those listings. The classic PAT team remains secret. Leave that team
+unchanged. Do not write a login or a name for `156521721`.
 
 `92571864` is the protected retained control for both App cohorts. Never
 use `92571864` as a removal target. That ID was an active maintainer of
@@ -157,14 +164,18 @@ Three cohorts are independent. Run one at a time. See
 
 ### All-repositories App
 
-Use an installation token for `octostate-test-all` after that App is
-installed. The token is not generated yet.
+Use an installation token for `octostate-test-all`. The provisioning
+maintainer reports that this cohort's installation-token check was
+completed before 2026-12-10. The sanitized App-JWT binding, permission,
+selection, and expiry results were not reproduced in that update. Do
+not treat the report as independent evidence.
 
 ### Selected-repositories App
 
-Use an installation token for `octostate-test-selected` after that App
-is installed. The token is not generated yet. The installation excludes
-`fixture-excluded`.
+Use an installation token for `octostate-test-selected`. The
+provisioning maintainer reports that this cohort's installation-token
+check was completed before 2026-12-10. The same limit on sanitized
+evidence applies. The installation excludes `fixture-excluded`.
 
 ### Classic PAT
 
@@ -253,8 +264,12 @@ membership.
 
 The pinned baseline, after the membership IDs are filled in, is:
 
-- Keep `fixture-selected` and `fixture-excluded` empty and private.
-- Keep the three teams secret, with no parent and no child.
+- Keep `fixture-selected` and `fixture-excluded` private.
+- Keep `fixture-app-all` and `fixture-app-selected` visible, with REST
+  privacy `closed`, and with `parent: null`.
+- Keep `fixture-classic-pat` secret, with `parent: null`.
+- Keep the 2026-12-09 result that the App teams have no children, unless
+  a later child-list read replaces it.
 - Keep user ID `156521721` as an active member of the two App teams.
 - Keep user ID `92571864` as the retained control on both App teams.
 - Leave `fixture-classic-pat` unchanged.
@@ -293,12 +308,12 @@ Use this order:
 | Step | State |
 | --- | --- |
 | Owners | Pinned. Primary `92571864`. Backup `62301187`. |
-| Consent | Private, and pending confirmation. |
+| Consent | Handled privately. The record is not published. |
 | Organization ID and plan | Pinned. ID `364924275`, GitHub Free. |
-| App installation | Present per owner UI. Execution-token binding is still open. |
-| Fixture population and IDs | Pinned. Directness evidence is still outstanding. Public-fixture testing is deferred. |
-| Credentials | App execution tokens are not yet verified. The classic PAT cohort stays deferred. |
-| Read-only readiness evidence | Partial. The owner baseline is on #352. Execution-token evidence is open. |
+| App installation | Present per owner UI. Token checks are maintainer-reported. Sanitized binding, permission, selection, and expiry were not reproduced on 2026-12-10. |
+| Fixture population and IDs | Pinned. App teams are REST `closed`. Directness is not inferred from the member listing. Public-fixture testing is deferred. |
+| Credentials | Maintainer reports prior App token checks. The classic PAT cohort stays deferred. |
+| Read-only readiness evidence | 2026-12-10 owner read is on #352. It is administrative, not execution-token evidence. |
 
 ## Remaining owner-side credential checks
 
@@ -323,8 +338,11 @@ These checks do not need Ferdi's private key or the consent record.
 
 1. Read the organization, both repositories, and both App teams with
    your own owner login.
-2. Expect the pinned IDs, private empty repositories, secret team
-   privacy, a null parent, and no children.
+2. Expect the pinned IDs and private repositories. Expect the two App
+   teams to be visible, with REST privacy `closed` and `parent: null`.
+   Expect `fixture-classic-pat` to stay secret, with `parent: null`.
+   Do not expect a fresh empty child list. That result is dated
+   2026-12-09.
 3. Record the date, the operator, and the observed IDs. Stop on a
    mismatch. Do not repair it.
 
@@ -333,9 +351,12 @@ directness, or secret-team eligibility.
 
 ### App key holder
 
-These checks need the App private key from Ferdi's credential store.
-Repeat them for each row in the table above. Send
-`X-GitHub-Api-Version: 2022-11-28` on every read.
+These reads are the #408 fresh fixed-token eligibility gate. They need
+the App private key from Ferdi's credential store. The provisioning
+maintainer reports that the token checks were already completed. Run
+them again only when #408 asks for a fresh fixed token, once per row in
+the table above. The 2026-12-10 report is not that sanitized evidence.
+Send `X-GitHub-Api-Version: 2022-11-28` on every read.
 
 1. Build an App JWT from that private key.
 2. `GET /orgs/octostate-integration-sandbox/installation` with the JWT.
@@ -354,14 +375,15 @@ Repeat them for each row in the table above. Send
 5. With that same token, list the members of team `21011467` for App-all
    or team `21011477` for App-selected. Then read the membership for user
    `156521721`. Resolve the login only in the private session, and do
-   not record it. Expect role `member`, state `active`, and raw
-   `inherited` false. Expect a null parent, no children, and privacy
-   `secret`. Expect `92571864` still present. Stop if `inherited` is
-   missing, null, or true, if a page is incomplete, or if the control is
-   absent.
-6. Record privacy `secret` and leave secret-team eligibility unresolved.
-   The offline harness rejects secret teams. A successful read does not
-   make a secret team eligible for a write.
+   not record it. Expect role `member` for `156521721` and role
+   `maintainer` for `92571864`. Expect REST privacy `closed` and
+   `parent: null`. Do not treat the member listing as raw
+   `inherited: false`. Stop if a page is incomplete, if either ID is
+   absent, or if privacy is not `closed`.
+6. The secret-team configuration conflict is resolved for these two App
+   teams. They are visible, with REST privacy `closed`. That change does
+   not establish live eligibility. `fixture-classic-pat` stays secret
+   and deferred. The offline harness still rejects secret teams.
 
 ### Consent
 
@@ -382,9 +404,11 @@ installation ID, account ID, `repository_selection`, permission names,
 ### Offline gate
 
 [#414](https://github.com/orang-gaboets/octostate/pull/414) is merged.
-It does not complete
-[#408](https://github.com/orang-gaboets/octostate/issues/408). From a
-checkout of `main` that contains that merge, run:
+Fresh fixed-token eligibility, this offline gate, and a separately
+authorized DELETE or restoration stay under
+[#408](https://github.com/orang-gaboets/octostate/issues/408). They are
+not #407 provisioning checks. From a checkout of `main` that contains
+that merge, run:
 
 ```bash
 go run ./cmd/team-membership-harness \
@@ -392,8 +416,17 @@ go run ./cmd/team-membership-harness \
 ```
 
 Expect exit 0. The command does not contact GitHub. Its synthetic
-manifest is not this sandbox. An offline pass does not clear the
-secret-team conflict above and does not authorize a live write.
+manifest is not this sandbox. An offline pass does not establish live
+eligibility and does not authorize a live write.
+
+### Provisioning blockers for #407
+
+One published gap remains. The provisioning maintainer reports that both
+App installation-token checks were completed before 2026-12-10. The
+sanitized App-JWT binding, token permissions, repository selection, and
+expiry from those checks are not in the 2026-12-10 update. Do not mark
+them as independently evidenced. The empty child list remains the
+2026-12-09 result.
 
 A later DELETE still needs a separate target-specific authorization
 under #352. This checklist does not include one.
@@ -405,6 +438,7 @@ put a secret or a private-person login in the row.
 
 | Date | Item | Record |
 | --- | --- | --- |
+| 2026-12-10 | App team privacy | `fixture-app-all` and `fixture-app-selected` are visible, REST privacy `closed`. `fixture-classic-pat` stays secret. The secret-team configuration conflict is removed for the two App fixtures. This does not establish live eligibility. See the [Dec 10 delta](https://github.com/orang-gaboets/octostate/issues/352#issuecomment-7588983461). |
 | 2026-12-09 | Offline safety gate | #414 is merged. It does not complete #408. |
 | 2026-12-09 | Classic PAT gaps | Actor ID, control ID, and membership role stay unresolved. They do not block the two App cohorts. |
 | 2026-12-09 | Owner-side baseline | Administrative read only. Metadata read is an observed deviation. Necessity has not been established. No permission expansion. `92571864` is the protected retained control for both App cohorts. Directness evidence remains outstanding. See the [owner-side baseline](https://github.com/orang-gaboets/octostate/issues/352#issuecomment-7554352001). |
