@@ -302,8 +302,8 @@ Use this order:
 3. Install both Apps. Verify repository selection and permissions.
 4. Populate the fixtures and pin the numeric IDs.
 5. Generate credentials into the credential store.
-6. Complete the remaining owner-side credential checks and link the
-   redacted evidence to #352.
+6. Run tonight's App-cohort checklist and link the redacted evidence
+   to #352.
 
 | Step | State |
 | --- | --- |
@@ -315,100 +315,106 @@ Use this order:
 | Credentials | Maintainer reports prior App token checks. The classic PAT cohort stays deferred. |
 | Read-only readiness evidence | 2026-12-10 owner read is on #352. It is administrative, not execution-token evidence. |
 
-## Remaining owner-side credential checks
+## Tonight's App-cohort checklist
 
-Run this once for the two App cohorts. Do one cohort at a time, App-all
-then App-selected. This pass is read-only. It is not a go decision and
-it does not authorize a membership write, including an expected-failure
-DELETE.
+Run App-all, then App-selected. This pass is read-only. It is not a go
+decision and it does not authorize a membership write, including an
+expected-failure DELETE. Do not pass a secret on the command line. Do
+not print a JWT or a token. Do not create a new App, key, or PAT. Send
+`X-GitHub-Api-Version: 2022-11-28` on every GitHub read.
 
-Keep credentials in the credential store. Do not pass a secret on the
-command line. Do not print a JWT or a token. Do not use a fallback
-credential. Do not expand permissions. Fail closed when a result is
-missing, conflicting, or expired.
+A prior maintainer report says the App token checks were completed. That
+report is not execution-token evidence. Reuse a sanitized record of
+binding, permissions, selection, and expiry when one already exists.
+When it does not, the steps below are the read that records it.
 
-| Cohort | App ID | Installation ID | Repository selection |
-| --- | --- | --- | --- |
-| App-all | `6061540` | `189197055` | all. Include `1483782143` and `1483782546`. |
-| App-selected | `6061550` | `189197145` | selected. Include `1483782143`. Exclude `1483782546`. |
+| Cohort | App ID | Installation ID | Team ID | Repository result |
+| --- | --- | --- | --- | --- |
+| App-all | `6061540` | `189197055` | `21011467` | Include `1483782143` and `1483782546`. |
+| App-selected | `6061550` | `189197145` | `21011477` | Include `1483782143`. Exclude `1483782546`. |
 
-### Either owner, without the App key
-
-These checks do not need Ferdi's private key or the consent record.
-
-1. Read the organization, both repositories, and both App teams with
-   your own owner login.
-2. Expect the pinned IDs and private repositories. Expect the two App
-   teams to be visible, with REST privacy `closed` and `parent: null`.
-   Expect `fixture-classic-pat` to stay secret, with `parent: null`.
-   Do not expect a fresh empty child list. That result is dated
-   2026-12-09.
-3. Record the date, the operator, and the observed IDs. Stop on a
-   mismatch. Do not repair it.
-
-This read does not prove installation binding, token permissions,
-directness, or secret-team eligibility.
-
-### App key holder
-
-These reads are the #408 fresh fixed-token eligibility gate. They need
-the App private key from Ferdi's credential store. The provisioning
-maintainer reports that the token checks were already completed. Run
-them again only when #408 asks for a fresh fixed token, once per row in
-the table above. The 2026-12-10 report is not that sanitized evidence.
-Send `X-GitHub-Api-Version: 2022-11-28` on every read.
-
-1. Build an App JWT from that private key.
-2. `GET /orgs/octostate-integration-sandbox/installation` with the JWT.
-   Expect `id`, `app_id`, and `account.id` to match the row and
-   `364924275`. Expect `suspended` false and `repository_selection` to
-   match the row. Stop on any other result. Do not mint a token after a
+1. Administrative baseline. Hansen can run this himself.
+   Command: with your own owner login, read organization
+   `364924275`, repositories `1483782143` and `1483782546`, and the two
+   App team IDs in the table. Do not use the App key.
+   Expect: the pinned IDs, private repositories, REST privacy `closed`,
+   `parent: null`, user `156521721` as `member`, and user `92571864` as
+   `maintainer`. `fixture-classic-pat` stays secret. The empty child
+   list is the 2026-12-09 result, not this read.
+   Record: date, operator, IDs, privacy, parent, and the two roles.
+   Fail closed: stop on a mismatch. Do not repair it. This read is not
+   execution-token evidence and it is not raw `inherited: false`.
+2. Installation binding. This needs Ferdi's local credentials.
+   Command: build an App JWT from the existing private key, then
+   `GET /orgs/octostate-integration-sandbox/installation`.
+   Expect: `id` and `app_id` match the row, `account.id` is
+   `364924275`, `suspended` is false, and `repository_selection` is
+   `all` or `selected` as the row says.
+   Record: cohort, App ID, installation ID, account ID, `suspended`,
+   and `repository_selection`.
+   Fail closed: stop on any other result. Do not mint a token after a
    mismatch.
-3. Mint one installation token for that installation. Do not refresh it
-   during the pass. Expect members write and metadata read, and no other
-   permission. Expect `expires_at` to cover the whole pass. Stop if a
-   permission is missing or extra, or if the runway is too short. Do not
-   mint a replacement in this pass.
-4. `GET /installation/repositories` with that same token. Expect the
-   repository IDs in the row, including an exclusion where the row names
-   one. Stop on any other set.
-5. With that same token, list the members of team `21011467` for App-all
-   or team `21011477` for App-selected. Then read the membership for user
-   `156521721`. Resolve the login only in the private session, and do
-   not record it. Expect role `member` for `156521721` and role
-   `maintainer` for `92571864`. Expect REST privacy `closed` and
-   `parent: null`. Do not treat the member listing as raw
-   `inherited: false`. Stop if a page is incomplete, if either ID is
-   absent, or if privacy is not `closed`.
-6. The secret-team configuration conflict is resolved for these two App
-   teams. They are visible, with REST privacy `closed`. That change does
-   not establish live eligibility. `fixture-classic-pat` stays secret
-   and deferred. The offline harness still rejects secret teams.
+3. Execution-token permissions and expiry. This needs Ferdi's local
+   credentials.
+   Command: from that same JWT, create one short-lived installation
+   token for the row's installation ID. Read its permission names and
+   `expires_at`. Do not refresh it.
+   Expect: members write, metadata read, and no other permission.
+   `expires_at` covers the whole pass. Metadata read stays the recorded
+   deviation.
+   Record: cohort, permission names, and `expires_at`.
+   Fail closed: stop if a permission is missing or extra, or if the
+   runway is too short. Do not mint a replacement in this pass.
+4. Repository scope. This needs Ferdi's local credentials.
+   Command: `GET /installation/repositories` with that same token.
+   Expect: the repository result in the row.
+   Record: cohort and the repository IDs returned.
+   Fail closed: stop when the set differs from the row.
+5. Membership directness. This needs Ferdi's local credentials.
+   Command: with that same token, read the membership of user
+   `156521721` on the row's team. Resolve the login only in the private
+   session. Also read the team.
+   Expect: role `member` for `156521721`, role `maintainer` for
+   `92571864`, REST privacy `closed`, `parent: null`, and either raw
+   `inherited: false` or GraphQL `IMMEDIATE`.
+   Record: cohort, team ID, both user IDs, both roles, privacy, parent,
+   and the directness value. Do not record the login.
+   Fail closed: stop if a page is incomplete, if either ID is absent,
+   if privacy is not `closed`, or if neither directness value is
+   present. Do not infer directness from the member listing.
+6. Secret-team eligibility. Hansen can run the privacy read himself.
+   The eligibility conclusion still needs the directness result from
+   step 5.
+   Command: read privacy for team `21011467` and team `21011477`.
+   Expect: both are visible, with REST privacy `closed`. The
+   secret-team configuration conflict is removed for these two teams.
+   `fixture-classic-pat` stays secret and deferred.
+   Record: both team IDs and both privacy values, plus the sentence
+   that closed privacy does not establish live eligibility.
+   Fail closed: stop if either App team is secret. Do not start a
+   write.
+7. Consent. This needs participant consent, confirmed in private by
+   the provisioning maintainer.
+   Command: none. Do not read or copy the consent record.
+   Expect: the private prerequisite is already handled, and the record
+   stays unpublished.
+   Record: only that the confirmation was not copied.
+   Fail closed: steps 1 through 6 do not require consent. Any later
+   write does. Stop a write when consent is withdrawn.
 
-### Consent
+### Three blocker groups
 
-The provisioning maintainer confirms, in private, that consent covers
-removal and restoration in an authorized window and that no participant
-credential is used. Do not copy that confirmation into the repository,
-the log, or #352. The App-key reads do not require it. Any later write
-does.
+#407 provisioning. The sanitized App-JWT binding, token permissions,
+repository selection, and expiry from the reported prior checks are not
+in the 2026-12-10 update. Tonight's steps 2 through 4 record that gap
+or close it. The empty child list remains the 2026-12-09 result. The
+classic PAT actor ID, control ID, and role stay deferred and do not
+block these two cohorts.
 
-### Evidence
-
-Post only these fields on #352: date, operator, cohort, App ID,
-installation ID, account ID, `repository_selection`, permission names,
-`expires_at`, repository IDs, team ID, user ID `156521721`, role, raw
-`inherited`, parent, child count, privacy, and the sentence
-`no membership removal performed`.
-
-### Offline gate
-
-[#414](https://github.com/orang-gaboets/octostate/pull/414) is merged.
-Fresh fixed-token eligibility, this offline gate, and a separately
-authorized DELETE or restoration stay under
-[#408](https://github.com/orang-gaboets/octostate/issues/408). They are
-not #407 provisioning checks. From a checkout of `main` that contains
-that merge, run:
+#408 offline gate. #408 stays open.
+[#414](https://github.com/orang-gaboets/octostate/pull/414) is merged
+and does not close #408. From a checkout of `main` that contains that
+merge, run:
 
 ```bash
 go run ./cmd/team-membership-harness \
@@ -417,19 +423,11 @@ go run ./cmd/team-membership-harness \
 
 Expect exit 0. The command does not contact GitHub. Its synthetic
 manifest is not this sandbox. An offline pass does not establish live
-eligibility and does not authorize a live write.
+eligibility.
 
-### Provisioning blockers for #407
-
-One published gap remains. The provisioning maintainer reports that both
-App installation-token checks were completed before 2026-12-10. The
-sanitized App-JWT binding, token permissions, repository selection, and
-expiry from those checks are not in the 2026-12-10 update. Do not mark
-them as independently evidenced. The empty child list remains the
-2026-12-09 result.
-
-A later DELETE still needs a separate target-specific authorization
-under #352. This checklist does not include one.
+Later DELETE work. A membership removal still needs a separate
+target-specific authorization under #352. This checklist does not
+include a DELETE or a restoration.
 
 ## Deviations and blocked decisions
 
@@ -439,7 +437,7 @@ put a secret or a private-person login in the row.
 | Date | Item | Record |
 | --- | --- | --- |
 | 2026-12-10 | App team privacy | `fixture-app-all` and `fixture-app-selected` are visible, REST privacy `closed`. `fixture-classic-pat` stays secret. The secret-team configuration conflict is removed for the two App fixtures. This does not establish live eligibility. See the [Dec 10 delta](https://github.com/orang-gaboets/octostate/issues/352#issuecomment-7588983461). |
-| 2026-12-09 | Offline safety gate | #414 is merged. It does not complete #408. |
+| 2026-12-09 | Offline safety gate | #414 is merged. #408 stays open. |
 | 2026-12-09 | Classic PAT gaps | Actor ID, control ID, and membership role stay unresolved. They do not block the two App cohorts. |
 | 2026-12-09 | Owner-side baseline | Administrative read only. Metadata read is an observed deviation. Necessity has not been established. No permission expansion. `92571864` is the protected retained control for both App cohorts. Directness evidence remains outstanding. See the [owner-side baseline](https://github.com/orang-gaboets/octostate/issues/352#issuecomment-7554352001). |
 | 2026-12-09 | Classic PAT cohort | Deferred. Leave `fixture-classic-pat` unchanged. |
