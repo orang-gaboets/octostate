@@ -371,22 +371,26 @@ When it does not, the steps below are the read that records it.
    Record: cohort and the repository IDs returned.
    Fail closed: stop when the set differs from the row.
 5. Fresh #408 eligibility. This needs Ferdi's local credentials. It is
-   not an additional live test under #407. Directness is already
-   required here.
-   Command: with that same token, read the membership of user
-   `156521721` on the row's team, and read that team's children now.
-   Resolve the login only in the private session.
-   Expect: state `active`, role `member` for `156521721`, role
-   `maintainer` for `92571864`, REST privacy `closed`, `parent: null`,
-   a fresh child list of zero, and either raw `inherited: false` or
-   GraphQL `IMMEDIATE`.
-   Record: cohort, team ID, both user IDs, both roles, state, privacy,
-   parent, child count, and the directness value. Do not record the
-   login.
-   Fail closed: stop on a mismatch or when any of that evidence is
-   unavailable, including parent, roles, state, the fresh child list,
-   and directness. Do not reuse the 2026-12-09 child list for this
-   gate. Do not infer directness from the member listing.
+   not an additional live test under #407. Use the same installation
+   token. Resolve each login only in the private session, and do not
+   record it.
+   Command, for the row's team ID:
+   `GET /teams/{team_id}` for privacy and parent.
+   `GET /teams/{team_id}/teams` for children. Follow every `Link` `next`
+   page until that relation is absent.
+   `GET /teams/{team_id}/memberships/{username}` twice, once for
+   `156521721` and once for `92571864`.
+   Expect: privacy `closed`, `parent` null, and zero children after the
+   last page. For `156521721`, state `active`, role `member`, and raw
+   `inherited: false` or GraphQL `IMMEDIATE`. For `92571864`, state
+   `active` and role `maintainer`.
+   Record: cohort, team ID, privacy, parent, child count, page count,
+   both user IDs, both states, both roles, and the target directness
+   value.
+   Fail closed: stop when any of those fields is missing or mismatched,
+   when a page is missing, or when `next` remains unread. Do not reuse
+   the 2026-12-09 child list. Do not infer directness from a member
+   listing.
 6. Secret-team eligibility. Hansen can run the privacy read himself.
    The eligibility conclusion still needs the directness result from
    step 5.
