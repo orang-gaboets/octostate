@@ -282,6 +282,47 @@ This reusable consumer workflow is limited to non-mutating configuration review
 and is not a substitute for Octostate's maintainer-operated live-integration
 testing.
 
+## Optional Policy Enforcement
+
+Octostate's own validation and safety gates stay authoritative. A caller that
+also wants organization-specific rules, such as "no public repositories", can
+enforce them on the exported config. Octostate ships no policy engine and no
+rule catalog; the policy and its tooling are owned by the caller.
+
+1. **Evaluate the exported config, not the raw YAML.** Run
+   `octostate config export --config-dir ./config` during review and evaluate
+   its `config` object. Values there are trimmed and validated exactly as plan
+   and apply will use them.
+2. **Take the policy from a trusted source.** Load the policy from a location a
+   config proposal cannot modify or disable, such as the default branch of a
+   separate repository or a pinned, reviewed revision. Policy files changed in
+   the same PR must not be the ones that judge it. The enforcement workflow,
+   policy evaluator, Octostate executable, and approval verification must also
+   come from trusted, reviewed sources that the proposal cannot modify or
+   bypass. Restrict privileged apply to that trusted workflow and fail closed if
+   the policy result or approval evidence cannot be verified.
+3. **Bind both identities to the approval.** Record the export's
+   `desired_config_identity` and an identity of the policy you evaluated, such
+   as its commit SHA or content digest, with the review result.
+4. **Recheck before live apply.** Re-export, confirm that
+   `desired_config_identity` and the policy identity still match the approved
+   values, and re-evaluate the policy. Then pass the same identity to
+   `config apply --expected-config-identity`. If either identity changed or
+   cannot be verified, fail without applying and require a fresh approval.
+5. **Serialize applies** per organization, as described in issue
+   [#405](https://github.com/orang-gaboets/octostate/issues/405), so two approved
+   changes cannot interleave.
+
+Limits:
+- The export describes desired state only. Policies on planned changes, such as
+  "no repository deletions in this plan", need plan output and are tracked in
+  [#402](https://github.com/orang-gaboets/octostate/issues/402).
+- Rechecking narrows but does not remove the window between the last check and
+  the apply. Live state can still change in between, and the plan built at
+  apply time reflects that live state.
+- A policy is only as strong as the trust boundary around it. A caller that
+  lets a proposal choose its own policy has no policy.
+
 ## Example Layout
 
 A control repo could use a layout like this:
@@ -299,7 +340,7 @@ PR structure, notification model, or deployment workflow around those files.
 ## Engine Assumptions
 
 When integrating this CLI into automation, it helps to assume:
-- `config validate` is fully offline
+- `config validate` and `config export` are fully offline
 - `config plan`, `config apply`, `config apply --check`, and `audit pull` need GitHub authentication
 - `audit diff` is offline once the snapshot exists
 - plan, apply, and snapshot outputs are normalized for deterministic ordering
