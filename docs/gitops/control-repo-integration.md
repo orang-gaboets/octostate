@@ -109,6 +109,8 @@ A typical control-repo PR workflow is:
    - Run after the PR is merged
    - Pass the carried value with `--expected-config-identity` so changed desired state is rejected before authentication or collection
    - Executes only supported create/update actions against live GitHub
+   - Follow it with a fresh `config plan` to check convergence, as described in
+     [Checking convergence after apply](#checking-convergence-after-apply)
 7. `octostate audit pull`
    - Run when the control repo wants to refresh the stored actual-state snapshot
 8. `octostate audit diff`
@@ -151,6 +153,51 @@ current GitHub state and builds a fresh plan. It does not require the control
 repo to execute a saved plan, and it does not prevent GitHub state from changing
 after collection. `config apply --check` remains best-effort, non-mutating
 preflight rather than a transaction guarantee.
+
+### Checking convergence after apply
+
+A successful apply means every executed GitHub call returned without error.
+Octostate does not read the results back. To check what GitHub now holds, run
+a fresh live `config plan` with the same approved configuration after apply:
+
+```bash
+set -euo pipefail
+plan_output="$(octostate config plan --config-dir ./config --expected-org "$expected_org")"
+jq -e '.desired_config_identity == $id' --arg id "$reviewed_config_identity" \
+  <<<"$plan_output" >/dev/null || exit 1
+jq '{plan_summary, executable_actions, skipped_actions, unresolved_team_memberships}' \
+  <<<"$plan_output"
+```
+
+The identity check stops the script on a mismatch even if the shell doesn't
+run with `-e`. A failed `config plan` also stops it, and is not evidence of
+convergence.
+
+Read the result as follows:
+
+- **Executable actions remaining** (`plan_summary.executable_actions`, listed
+  in `executable_actions`) are supported desired-state differences observed by
+  the fresh live plan. They may reflect unapplied changes, delayed visibility,
+  pending operations, changed prerequisites or other writers. Their presence
+  alone doesn't prove that the earlier apply failed.
+- **Non-executable desired actions** (`plan_summary.non_executable_actions`,
+  listed in `skipped_actions`) are creates or updates Octostate can't
+  perform, such as a repository create whose template is unavailable. They
+  stay until the config or the live prerequisites change.
+- **Unresolved memberships** (`plan_summary.unresolved_memberships` count,
+  `plan_summary.has_unresolved` boolean) are team memberships whose origin
+  couldn't be determined. Inspect top-level `unresolved_team_memberships` for
+  the individual entries. Octostate doesn't act on them.
+- **Pending state:** an organization invitation stays pending until the user
+  accepts it, and a team membership GitHub accepted as pending can be planned
+  again until it becomes active.
+
+Zero executable actions alone doesn't establish convergence: check the
+non-executable and unresolved counts as well. Unsupported delete and remove
+drift is reported in the same plan and is expected to remain. This check is a
+read-only observation of the desired state Octostate manages, not an audit of
+the whole organization and not a guarantee, since other writers can change the
+organization at any time.
 
 ## Optional Reusable Configuration-Review Workflow
 
