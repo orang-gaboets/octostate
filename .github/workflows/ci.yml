@@ -171,6 +171,7 @@ jobs:
           bash -n .github/scripts/live-integration.test.sh
           bash -n .github/scripts/verify-trusted-main.sh
           bash -n .github/scripts/verify-trusted-main.test.sh
+          bash -n .github/scripts/check-go-toolchain-candidate-guard.test.sh
 
       - name: Run ShellCheck v0.11.0
         run: >
@@ -186,12 +187,19 @@ jobs:
           .github/scripts/live-integration.test.sh
           .github/scripts/verify-trusted-main.sh
           .github/scripts/verify-trusted-main.test.sh
+          .github/scripts/check-go-toolchain-candidate-guard.test.sh
 
       - name: Test Git remote authentication helper
         run: bash .github/scripts/git-remote-auth.test.sh
 
       - name: Test Go toolchain remediation workflow routing
         run: ruby .github/scripts/check-go-toolchain-remediation-routing.rb
+
+      - name: Test Go toolchain candidate setup
+        run: ruby .github/scripts/check-go-toolchain-candidate-setup.test.rb
+
+      - name: Test Go toolchain candidate version guard
+        run: bash .github/scripts/check-go-toolchain-candidate-guard.test.sh
 
       - name: Test trusted-main verification
         run: bash .github/scripts/verify-trusted-main.test.sh
