@@ -101,7 +101,13 @@ that value. The remediation workflow updates only `go.mod` and this file's
 setup section when it proposes a patch-line toolchain bump; it must leave the
 `go` language-version directive unchanged. When no explicit `toolchain`
 directive exists, the helper reads the implicit version from `go` and adds a
-`toolchain` directive for the newer patch.
+`toolchain` directive for the newer patch. Candidate setup installs that
+classified target with the pinned `actions/setup-go` `go-version` input and
+keeps caching enabled. It does not use `go-version-file` for that step. The
+first setup step exports `GOTOOLCHAIN=local`, and the pinned action's file
+parser then selects the `go` directive instead of a newer `toolchain`
+directive. The exact-version guard still runs before tests, vet, the
+post-update scan, and verification.
 
 The remediation workflow pins the vulnerability scanner to
 `golang.org/x/vuln/cmd/govulncheck@v1.5.0` for both the initial and
