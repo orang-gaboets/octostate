@@ -105,8 +105,8 @@ directive exists, the helper reads the implicit version from `go` and adds a
 
 The remediation workflow pins the vulnerability scanner to
 `golang.org/x/vuln/cmd/govulncheck@v1.5.0` for both the initial and
-post-update structured scans. Its write-capable token step uses
-`actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1`
+post-update structured scans. Its write-capable token step uses the pinned
+[`actions/create-github-app-token` action](../../.github/workflows/go-toolchain-remediation.yml)
 with only `contents: write` and `pull-requests: write`. Organization-level
 Actions configuration for the maintenance App stays external to this
 repository. The workflow declares the protected `go-toolchain-remediation`

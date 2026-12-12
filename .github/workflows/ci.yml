@@ -199,6 +199,37 @@ jobs:
       - name: Test live integration harness
         run: bash .github/scripts/live-integration.test.sh
 
+      - name: Prepare Go remediation candidate fixture
+        run: |
+          mkdir -p "$RUNNER_TEMP/go-remediation-fixture"
+          printf 'module example.com/remediation-fixture\n\ngo 1.26.11\n\ntoolchain go1.26.12\n' > "$RUNNER_TEMP/go-remediation-fixture/go.mod"
+
+      - name: Set up Go remediation fixture baseline
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        env:
+          GOTOOLCHAIN: local
+        with:
+          go-version-file: ${{ runner.temp }}/go-remediation-fixture/go.mod
+          cache: false
+
+      - name: Verify Go remediation fixture baseline
+        working-directory: ${{ runner.temp }}/go-remediation-fixture
+        run: test "$(go env GOVERSION)" = go1.26.11
+
+      - name: Set up Go remediation candidate fixture
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        env:
+          GOTOOLCHAIN: local
+        with:
+          go-version: go1.26.12
+          cache: false
+
+      - name: Verify Go remediation candidate fixture
+        working-directory: ${{ runner.temp }}/go-remediation-fixture
+        run: |
+          test "$(go env GOTOOLCHAIN)" = local
+          test "$(go env GOVERSION)" = go1.26.12
+
   build:
     runs-on: ubuntu-latest
     steps:
