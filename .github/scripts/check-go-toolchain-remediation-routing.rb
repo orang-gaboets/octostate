@@ -45,6 +45,15 @@ require_check(setup.fetch("with") == {
   "cache" => true
 }, "candidate setup must use the classified target and cache")
 
+ci_workflow = YAML.safe_load(File.read(".github/workflows/ci.yml"))
+ci_steps = ci_workflow.fetch("jobs").fetch("shell-harnesses").fetch("steps")
+ci_baseline = ci_steps.find { |step| step["name"] == "Set up Go remediation fixture baseline" }
+ci_setup = ci_steps.find { |step| step["name"] == "Set up Go remediation candidate fixture" }
+require_check(ci_baseline && ci_baseline.fetch("uses") == setup.fetch("uses"), "fixture baseline must exercise the same pinned setup-go action")
+require_check(ci_setup && ci_setup.fetch("uses") == setup.fetch("uses"), "candidate fixture must exercise the same pinned setup-go action")
+require_check(ci_setup.fetch("with") == { "go-version" => "go1.26.12", "cache" => false }, "candidate fixture must use the explicit target")
+require_check(ci_setup.fetch("env").fetch("GOTOOLCHAIN") == "local", "candidate fixture setup must disable toolchain switching")
+
 validation = steps.fetch(validation_index)
 require_check(validation.fetch("if") == setup.fetch("if"), "candidate validation must follow duplicate checks")
 require_check(validation.fetch("env").fetch("TARGET_VERSION") == '${{ steps.classification.outputs.target_version }}', "candidate validation must use the classified target")
