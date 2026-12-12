@@ -52,9 +52,9 @@ steps.each do |step|
   next unless run.is_a?(String)
 
   override = /
-    \bGOTOOLCHAIN\s*= |
-    \b(?:export|unset)(?:\s+-[A-Za-z]+)*\s+["']?GOTOOLCHAIN\b |
-    \benv\s+-u\s+["']?GOTOOLCHAIN\b |
+    \bGOTOOLCHAIN\s*(?:=|<<) |
+    \b(?:export|unset)\b[^\n;&|]*\bGOTOOLCHAIN\b |
+    \benv\b[^\n;&|]*(?:-u\s*|--unset(?:=|\s+))["']?GOTOOLCHAIN\b |
     \bgo\s+env\s+-(?:w|u)\b[^\n]*\bGOTOOLCHAIN\b |
     \bGOTOOLCHAIN\b[^\n]*\bGITHUB_ENV\b |
     \bGITHUB_ENV\b[^\n]*\bGOTOOLCHAIN\b
