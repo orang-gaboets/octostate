@@ -16,7 +16,9 @@ treated as interchangeable:
 | Develop Octostate itself | `git clone https://github.com/orang-gaboets/octostate.git` | Obtains the repository for contributor development |
 
 Starting with v1.3.0, source installation, embedding, and repository development
-require Go 1.26.11 or later in the 1.26 series, or Go 1.27.4 or later. See the
+require a patched Go toolchain. The current module requires Go 1.26.12 or later
+in the 1.26 series, or Go 1.27.5 or later. The published v1.3.0 release declares
+`go 1.26.11`. See the
 [v1.3.0 compatibility notes](maintainers/v1.3.0-compatibility.md) for upgrade
 guidance. Prebuilt CLI archives do not require a Go installation.
 
