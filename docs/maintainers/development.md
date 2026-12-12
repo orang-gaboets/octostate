@@ -9,13 +9,13 @@
    cd octostate
    ```
 
-2. Install Go 1.26.11 or later in the 1.26 series, or Go 1.27.4 or later:
+2. Install Go 1.26.12 or later in the 1.26 series, or Go 1.27.5 or later:
 
    ```bash
    go version
    ```
 
-   The module's `go 1.26.11` directive implies the `go1.26.11` toolchain.
+   The module's `go 1.26.12` directive implies the `go1.26.12` toolchain.
    Go commands automatically select it when toolchain switching is enabled.
 
 3. Install module dependencies:

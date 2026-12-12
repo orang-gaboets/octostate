@@ -1,6 +1,6 @@
 module github.com/orang-gaboets/octostate
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/bradleyfalzon/ghinstallation/v2 v2.19.0
