@@ -15,10 +15,13 @@ treated as interchangeable:
 | Embed Octostate in another Go program | `go get github.com/orang-gaboets/octostate@v<version>` | Adds or updates the Octostate module dependency |
 | Develop Octostate itself | `git clone https://github.com/orang-gaboets/octostate.git` | Obtains the repository for contributor development |
 
-Starting with v1.3.0, source installation, embedding, and repository development
-require Go 1.26.11 or later in the 1.26 series, or Go 1.27.4 or later. See the
-[v1.3.0 compatibility notes](maintainers/v1.3.0-compatibility.md) for upgrade
-guidance. Prebuilt CLI archives do not require a Go installation.
+The v1.3.0 release requires Go 1.26.11 or later in the 1.26 series, or Go
+1.27.4 or later, for source installation, embedding, and repository
+development. Current repository revisions after the Go 1.26.12 security
+upgrade require Go 1.26.12 or later in the 1.26 series, or Go 1.27.5 or later.
+See the [v1.3.0 compatibility notes](maintainers/v1.3.0-compatibility.md) for
+release-specific and current-revision upgrade guidance. Prebuilt CLI archives
+do not require a Go installation.
 
 ### Use Octostate as a CLI
 
