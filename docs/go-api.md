@@ -204,12 +204,13 @@ unbound behavior and signatures.
 
 ## Recover from a partial apply
 
-`apply.Execute` and `apply.ExecuteReviewed` keep their existing signatures and
-the exported `apply.Result` shape. When execution fails after the result has
-been initialized, they return the redacted partial result together with an
-`*apply.ExecutionError`. Validation, identity, preflight, and other failures
-before execution starts keep their existing behavior and return no partial
-result.
+`apply.Execute` and `apply.ExecuteReviewed` keep their existing signatures.
+When execution fails after the result has been initialized, they return the
+redacted partial `*apply.Result` together with an `*apply.ExecutionError`.
+Validation, identity, preflight, and other failures before execution starts
+keep their existing behavior and return no partial result. `v1.4.0` adds
+fields to `apply.Result`; see the
+[v1.4.0 compatibility notes](maintainers/v1.4.0-compatibility.md).
 
 Use `errors.As` to read the safe report while preserving the original failure
 for `errors.Is` and `errors.As` checks:
@@ -359,6 +360,52 @@ and summary fields `has_unresolved` and `unresolved_memberships`.
 --fail-on-drift` must treat exit code `2` as either planned action drift or
 unresolved-only membership evidence. See [audit command compatibility notes](cli/audit.md)
 and [config command output](cli/config.md) for the full CLI contract.
+
+### Approved exception: apply.Result fields in v1.4.0
+
+Maintainer review of pull request
+[#422](https://github.com/orang-gaboets/octostate/pull/422) approves one
+narrowly scoped source-incompatible change in `v1.4.0`. Exported `apply.Result`
+gains two fields that `v1.3.0` did not have:
+
+- `UnresolvedTeamMemberships`, added by
+  [#373](https://github.com/orang-gaboets/octostate/pull/373)
+- `MembershipStates`, added for
+  [#418](https://github.com/orang-gaboets/octostate/issues/418)
+
+An unkeyed composite literal supplies values by position. A `v1.3.0` literal
+such as `apply.Result{org, summary, executed, skipped}` fails to compile
+against `v1.4.0` with `too few values in struct literal of type apply.Result`.
+Name the fields instead:
+
+```go
+result := apply.Result{
+	Organization: org,
+	PlanSummary:  summary,
+	Executed:     executed,
+	SkippedDrift: skipped,
+}
+```
+
+A keyed literal that omits the new fields still compiles, and those fields
+keep their zero values. `encoding/json` still decodes a `v1.3.0` apply payload
+into `apply.Result`. `MembershipStates` is omitted from JSON when empty. The
+apply CLI fields are documented in [config command output](cli/config.md).
+
+`apply.ActionOutcome`, including `ObservedState`, belongs to the execution
+report added after `v1.3.0` by
+[#394](https://github.com/orang-gaboets/octostate/pull/394). That type has not
+been released, so `ObservedState` is outside this released-API exception. The
+compatibility policy in this document stays as written above.
+
+This module builds `apply.Result` with field names. `Execute` assigns the
+fields directly, and the config package tests use keyed literals in
+`cmd/octostate/config/apply_test.go` and
+`cmd/octostate/config/require_executable_test.go`. `go test ./...` compiles
+those call sites.
+
+The release note is the
+[v1.4.0 compatibility and migration notes](maintainers/v1.4.0-compatibility.md).
 
 ### Existing importable APIs
 
