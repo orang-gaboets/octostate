@@ -109,6 +109,72 @@ func TestExecuteReportsTeamMembershipStates(t *testing.T) {
 	}
 }
 
+func TestExecuteReportsMembershipStatesForUpdates(t *testing.T) {
+	t.Parallel()
+
+	team := config.TeamSpec{
+		Slug:    "platform",
+		Name:    "Platform",
+		Privacy: "closed",
+		Members: []config.TeamMemberSpec{{Username: "team-user", Role: "member"}},
+	}
+	desired := config.OrganizationConfig{
+		Organization: "org-a",
+		Members: []config.OrganizationMemberSpec{
+			{Username: "org-user", Role: "member"},
+			{Username: "team-user", Role: "member"},
+		},
+		Teams: []config.TeamSpec{team},
+	}
+	plan := &gitopsplan.Report{
+		Organization: "org-a",
+		Actions: []gitopsplan.Action{
+			{
+				ResourceType: gitopsplan.ActionResourceTypeOrganizationMember,
+				Operation:    gitopsplan.ActionOperationUpdate,
+				ResourceID:   organizationMemberResourceID("org-user"),
+				Executable:   true,
+			},
+			{
+				ResourceType: gitopsplan.ActionResourceTypeTeamMember,
+				Operation:    gitopsplan.ActionOperationUpdate,
+				ResourceID:   teamMemberResourceID("platform", "team-user"),
+				Executable:   true,
+			},
+		},
+	}
+	orgService := &testOrganizationService{
+		editOrgMembershipFunc: func(_ context.Context, _, _ string, _ *gh.Membership) (*gh.Membership, *gh.Response, error) {
+			return membershipResponses["pending"], nil, nil
+		},
+	}
+	teamService := &testTeamService{
+		addTeamMembershipBySlugFunc: func(_ context.Context, _, _, _ string, _ *gh.TeamAddTeamMembershipOptions) (*gh.Membership, *gh.Response, error) {
+			return membershipResponses["active"], nil, nil
+		},
+	}
+
+	result, err := Execute(context.Background(), testApplyOptions(desired, &state.OrganizationState{Organization: "org-a"}, plan, withOrganizationService(orgService), withTeamService(teamService)))
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if len(result.Executed) != 2 {
+		t.Fatalf("executed %d actions, want 2", len(result.Executed))
+	}
+	for i, action := range result.Executed {
+		if action.Operation != gitopsplan.ActionOperationUpdate {
+			t.Fatalf("executed[%d].Operation = %q, want update", i, action.Operation)
+		}
+	}
+	want := []ExecutedMembershipState{
+		{PlanIndex: 0, ResourceType: gitopsplan.ActionResourceTypeOrganizationMember, ResourceID: organizationMemberResourceID("org-user"), State: ObservedMembershipStatePending},
+		{PlanIndex: 1, ResourceType: gitopsplan.ActionResourceTypeTeamMember, ResourceID: teamMemberResourceID("platform", "team-user"), State: ObservedMembershipStateActive},
+	}
+	if !reflect.DeepEqual(result.MembershipStates, want) {
+		t.Fatalf("membership states = %#v, want %#v", result.MembershipStates, want)
+	}
+}
+
 func TestExecuteFailureKeepsObservedMembershipStatesAligned(t *testing.T) {
 	t.Parallel()
 
