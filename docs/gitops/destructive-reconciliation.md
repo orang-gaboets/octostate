@@ -99,9 +99,11 @@ destructive operation stays deferred.
   active with role `member`.
 - Writes use the numeric organization and team IDs, and redirects are
   rejected.
-- **External management is not assumed absent.** Removal requires documented,
-  server-side enforcement established for each supported credential and
-  environment, distinguishing GitHub's native team synchronization from
+- **External management is not assumed absent.** Known externally managed or
+  synchronized teams are rejected during whole-batch preflight, before any
+  destructive write. For unknown external-management status, removal requires
+  documented server-side enforcement established for each supported credential
+  and environment, distinguishing GitHub's native team synchronization from
   third-party managers. A missing, denied or unsupported read, or a generic
   403, is not proof that a team is manually managed or that synchronization
   will reject the write. Unproven cases are unsupported, and the pass stops
@@ -123,12 +125,13 @@ destructive operation stays deferred.
   `--expected-org`, the full reviewed `--expected-config-identity` and no
   outstanding positive work. The whole removal batch is preflighted before the
   first write.
-- **Fixed execution credential.** The pass uses one verified credential for
-  all its reads and writes: for a GitHub App, a single installation token whose
-  permissions, repository selection and expiry were checked, with enough expiry
-  runway for preflight plus the batch. It is never refreshed or substituted
-  during the pass. A new token requires a fresh complete preflight and
-  acknowledgment ([decision 5](https://github.com/orang-gaboets/octostate/issues/352#issuecomment-7362493923)).
+- **Fixed execution credential.** The pass uses one verified credential bound
+  to the pinned target organization for all its reads and writes: for a GitHub
+  App, a single installation token whose permissions, repository selection and
+  expiry were checked, with enough expiry runway for preflight plus the batch.
+  It is never refreshed or substituted during the pass. A new token requires
+  a fresh complete preflight and acknowledgment
+  ([decision 5](https://github.com/orang-gaboets/octostate/issues/352#issuecomment-7362493923)).
 - **Plan-bound acknowledgment from a trusted source**, across the CLI, CI and
   the Go API. It binds the organization ID, the full reviewed config identity,
   the canonical sorted removal action set or its digest, and the
@@ -165,10 +168,15 @@ intent, and a rejected config edit leaves the original file intact.
 installation with selected repositories, and a classic PAT capped at
 `write:org` are conditional feasibility candidates, not supported today. Each
 needs its own offline fault suite and its own separately authorized live
-result, and none inherits another's evidence. Repository `Metadata: read` is
-added to a test App only if the fixture requires it. Fine-grained PATs are
-unsupported. Paid Enterprise, EMU and GHES are deferred and unverified, and
-fail closed. A credential that has not passed is rejected before any write.
+result, and none inherits another's evidence. Offline fault tests establish
+client behavior, not GitHub server-side enforcement; live evidence is required
+independently for each supported credential and environment. Repository
+`Metadata: read` is added to a test App only if the fixture requires it.
+Fine-grained PATs are unsupported. Paid Enterprise, EMU and GHES are deferred
+and unverified, and fail closed. Hosting on GitHub.com alone does not
+establish that an organization is not EMU, and an unverified environment
+classification fails closed. A credential that has not passed is rejected
+before any write.
 
 **Validation infrastructure and authorization.** Provisioning the disposable
 test organization ([#407](https://github.com/orang-gaboets/octostate/issues/407))
