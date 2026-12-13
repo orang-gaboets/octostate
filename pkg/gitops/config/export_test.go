@@ -233,6 +233,49 @@ teams:
 	}
 }
 
+func TestExportJSONPreservesListOrder(t *testing.T) {
+	t.Parallel()
+
+	firstCfg := OrganizationConfig{
+		Organization: "orang-gaboets",
+		Members: []OrganizationMemberSpec{
+			{Username: "alice", Role: "member"},
+			{Username: "bob", Role: "member"},
+		},
+	}
+	secondCfg := OrganizationConfig{
+		Organization: "orang-gaboets",
+		Members: []OrganizationMemberSpec{
+			{Username: "bob", Role: "member"},
+			{Username: "alice", Role: "member"},
+		},
+	}
+
+	first, err := ExportJSON(firstCfg)
+	if err != nil {
+		t.Fatalf("ExportJSON: %v", err)
+	}
+	second, err := ExportJSON(secondCfg)
+	if err != nil {
+		t.Fatalf("ExportJSON reordered: %v", err)
+	}
+	if bytes.Equal(first, second) {
+		t.Fatal("reordered member lists exported identically")
+	}
+
+	firstDoc := decodeExport(t, first)
+	secondDoc := decodeExport(t, second)
+	if firstDoc.DesiredConfigIdentity == secondDoc.DesiredConfigIdentity {
+		t.Fatalf("list reordering did not change identity: %q", firstDoc.DesiredConfigIdentity)
+	}
+	members := firstDoc.Config["members"].([]any)
+	if len(members) != 2 ||
+		members[0].(map[string]any)["username"] != "alice" ||
+		members[1].(map[string]any)["username"] != "bob" {
+		t.Fatalf("members = %#v, want alice then bob", members)
+	}
+}
+
 func TestExportJSONRejectsInvalidConfig(t *testing.T) {
 	t.Parallel()
 
