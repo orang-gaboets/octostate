@@ -144,8 +144,10 @@ destructive operation stays deferred.
   The receipt format is still a design proposal.
 - **Serialized, latest-approved config.** The caller serializes every mutating
   apply per stable organization identity, never cancels an apply in progress,
-  and, after acquiring the coordination slot, verifies that the config is still
-  the latest approved one before destructive work
+  acquires the coordination slot before live collection and planning, and
+  holds it through execution and result handling. After acquiring the slot,
+  verify that the config is still the latest approved one; skip or fail safely
+  if superseded or freshness cannot be established
   ([#405](https://github.com/orang-gaboets/octostate/issues/405#issuecomment-7396364308)).
   Target revalidation alone can't catch a stale queued run: it would remove a
   membership that a newer config re-declared. A repository-scoped Actions
