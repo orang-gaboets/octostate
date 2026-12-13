@@ -101,12 +101,18 @@ that value. The remediation workflow updates only `go.mod` and this file's
 setup section when it proposes a patch-line toolchain bump; it must leave the
 `go` language-version directive unchanged. When no explicit `toolchain`
 directive exists, the helper reads the implicit version from `go` and adds a
-`toolchain` directive for the newer patch.
+`toolchain` directive for the newer patch. The initial pinned `actions/setup-go`
+step exports `GOTOOLCHAIN=local`. With that setting, the pinned action reads
+the `go` directive rather than a newer `toolchain` directive when using
+`go-version-file`. This caused candidate validation to run with the old Go
+version and fail its exact-version guard. Candidate setup therefore passes the
+classified target explicitly via `go-version`; the guard still runs before
+tests, vet, the post-update scan, and verification.
 
 The remediation workflow pins the vulnerability scanner to
 `golang.org/x/vuln/cmd/govulncheck@v1.5.0` for both the initial and
-post-update structured scans. Its write-capable token step uses
-`actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1`
+post-update structured scans. Its write-capable token step uses the pinned
+[`actions/create-github-app-token` action](../../.github/workflows/go-toolchain-remediation.yml)
 with only `contents: write` and `pull-requests: write`. Organization-level
 Actions configuration for the maintenance App stays external to this
 repository. The workflow declares the protected `go-toolchain-remediation`
