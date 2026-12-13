@@ -310,8 +310,13 @@ rule catalog; the policy and its tooling are owned by the caller.
    `config apply --expected-config-identity`. If either identity changed or
    cannot be verified, fail without applying and require a fresh approval.
 5. **Serialize applies** per organization, as described in issue
-   [#405](https://github.com/orang-gaboets/octostate/issues/405), so two approved
-   changes cannot interleave.
+   [#405](https://github.com/orang-gaboets/octostate/issues/405). Use a shared
+   concurrency group for the target organization across mutating workflows,
+   without canceling an in-progress apply. After acquiring the slot, verify
+   against a trusted source that the run still targets the latest approved
+   configuration. Skip or fail without applying if superseded or freshness
+   cannot be verified. Perform the final checks in step 4 inside the slot
+   before applying, and hold the slot until the apply finishes.
 
 Limits:
 - The export describes desired state only. Policies on planned changes, such as
