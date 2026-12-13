@@ -55,11 +55,16 @@ documentation.
 ## Developing or maintaining Octostate
 
 - [Development](maintainers/development.md) — local setup, checks, and testing.
+- [Team membership removal offline harness](maintainers/team-membership-removal-harness.md) —
+  Phase 1 local safety simulations and gates before any live work.
 - [Code scanning and Code Quality](maintainers/code-scanning.md) — how
   repository-managed CodeQL security scanning and GitHub-managed Code Quality
   analysis differ, and how to triage a failure in each.
 - [Live integration sandbox](maintainers/live-integration-sandbox.md) — the
   dedicated `octostate-test` sandbox contract, verification, and recovery.
+- [Membership removal sandbox](maintainers/membership-removal-sandbox.md) —
+  the isolated `octostate-integration-sandbox` manifest, allowlist, and
+  runbook for #407.
 - [Releases](maintainers/releases.md) — release automation and maintainer
   procedures.
 - [Release readiness](maintainers/release-readiness.md) — release validation

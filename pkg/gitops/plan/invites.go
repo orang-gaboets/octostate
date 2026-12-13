@@ -62,12 +62,21 @@ func (p planner) appendInviteActions(actions []Action) ([]Action, error) {
 		if satisfied {
 			continue
 		}
+		executable := true
+		message := fmt.Sprintf("create organization invite %s", identity.resourceID())
+		for _, slug := range invite.TeamSlugs {
+			if diagnostic, blocked := p.blockedTeams[teamKey(slug)]; blocked {
+				executable = false
+				message = fmt.Sprintf("organization invite %s is not executable: %s", identity.resourceID(), diagnostic)
+				break
+			}
+		}
 		actions = append(actions, Action{
 			ResourceType: ActionResourceTypeInvite,
 			Operation:    ActionOperationCreate,
 			ResourceID:   identity.resourceID(),
-			Executable:   true,
-			Message:      fmt.Sprintf("create organization invite %s", identity.resourceID()),
+			Executable:   executable,
+			Message:      message,
 		})
 	}
 
