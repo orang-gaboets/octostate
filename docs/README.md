@@ -29,6 +29,8 @@ documentation.
 
 ## Upgrading Octostate
 
+- [v1.4.0 compatibility notes](maintainers/v1.4.0-compatibility.md) — rewrite
+  unkeyed `apply.Result` literals after the v1.4.0 field additions.
 - [v1.3.0 compatibility notes](maintainers/v1.3.0-compatibility.md) — the Go
   version required for source builds and compatible reusable-workflow pins.
 - [v1.2.0 compatibility notes](maintainers/v1.2.0-compatibility.md) — what users
