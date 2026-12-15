@@ -11,7 +11,7 @@ For the canonical field-by-field schema, see
 [Config schema](../gitops/config-schema.md).
 
 Authentication rules:
-- `octostate config validate` is fully offline and does not require GitHub auth.
+- `octostate config validate` and `octostate config export` are fully offline and do not require GitHub auth.
 - The other `config` commands require exactly one auth method:
   - `OCTOSTATE_GITHUB_TOKEN` (preferred for PAT authentication)
   - `--token` (supported for compatibility)
@@ -56,6 +56,7 @@ Use these commands at different points in the GitOps workflow:
 | Command | Live GitHub access | Mutates GitHub | Primary use |
 | --- | --- | --- | --- |
 | `octostate config validate` | No | No | Validate `organization.yaml` before any live calls |
+| `octostate config export` | No | No | Emit the normalized desired state as JSON for caller-owned policy checks |
 | `octostate config sync-from-live` | Yes | No | Bootstrap, adopt, or materialize desired state from live GitHub; `--write` can save `organization.yaml` locally |
 | `octostate config plan` | Yes | No | Build the live reconciliation preview for review |
 | `octostate config apply --dry-run` | Yes | No | Show the executable/skipped apply view without preflight probes or writes |
@@ -121,6 +122,57 @@ teams:
       - name: octostate
         permission: push
 ```
+
+## `octostate config export`
+
+Write the validated, normalized desired state as deterministic JSON on stdout,
+for policy tools that need to evaluate exactly what Octostate will reconcile.
+Octostate trims string values before validating, so a rule over raw YAML can
+disagree with the effective config: `visibility: " public "` is applied as
+`public`.
+
+```bash
+octostate config export --config-dir ./config --format json > desired.json
+```
+
+Behavior:
+- Loads and validates the directory exactly like `config validate`. If loading
+  or validation fails, it writes the same validation report to stderr, writes
+  nothing to stdout, and exits with the same code (`1` for a load error, `2`
+  for an invalid config)
+- Offline: it reads no GitHub credentials, makes no network requests, and
+  writes no files
+- `--format` defaults to `json`, the only supported format
+
+Output contract (`format_version: 1`):
+
+```json
+{
+  "format_version": 1,
+  "desired_config_identity": "octostate-config-v1:sha256:<64 lowercase hex>",
+  "config": { "organization": "orang-gaboets", "members": [] }
+}
+```
+
+- `desired_config_identity` equals the value `config plan` reports for the
+  same directory, so a policy result can be bound to the identity later passed
+  to `config apply --expected-config-identity`
+- `config` is a direct translation of the canonical encoding that identity
+  hashes. Field names match `organization.yaml`, and key order, list order and
+  field presence follow that encoding. The output is byte-identical for
+  configs that differ only in formatting, comments, key order or surrounding
+  whitespace in values; reordering a list changes both the output and the
+  identity
+- An omitted optional repository field (`description`, `homepage`,
+  `allow_forking`, `archived`, `is_template`) or invite identity field
+  (`username`, `email`, `user_id`) is absent; an explicit `is_template: null`
+  is JSON `null`
+- A repository `owner` that equals the organization is omitted, as in the
+  canonical encoding
+- An omitted team `privacy` is exported as `""`, which leaves privacy unmanaged
+  on existing teams and blocks creating the team
+- Additive fields may appear within a format version; a removal or a change of
+  meaning increments `format_version`
 
 ## `octostate config sync-from-live`
 

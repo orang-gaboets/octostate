@@ -109,7 +109,7 @@ When `--token` is supplied, including as `--token=`, it takes precedence over
 `OCTOSTATE_GITHUB_TOKEN`. Octostate intentionally ignores `GH_TOKEN` and
 `GITHUB_TOKEN`.
 
-`config validate` and `audit diff` are offline once their required files exist.
+`config validate`, `config export` and `audit diff` are offline once their required files exist.
 The other GitOps commands read live GitHub state, and `config apply` can mutate
 supported resources.
 
