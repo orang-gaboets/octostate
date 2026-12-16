@@ -710,6 +710,92 @@ class ReleasePleaseAuthTest < Minitest::Test
     assert_includes result.fetch(:stderr), "did not return refs/heads/main"
   end
 
+  def test_dispatch_rejects_non_main_ref_for_ordinary_runs_and_retries
+    cases = {
+      "ordinary dispatch" => {},
+      "retry dispatch" => { "RETRY_TAG" => TAG, "RETRY_COMMIT" => COMMIT }
+    }
+    ["refs/heads/feature/test", "refs/tags/#{TAG}"].each do |ref|
+      cases.each do |label, inputs|
+        result = run_step("Validate retry inputs", inputs.merge("DISPATCH_REF" => ref))
+        refute_predicate result.fetch(:status), :success?, "#{label} from #{ref}"
+        assert_includes result.fetch(:stderr), "workflow_dispatch can only run from main"
+      end
+    end
+
+    main_retry = run_step("Validate retry inputs", { "RETRY_TAG" => TAG, "RETRY_COMMIT" => COMMIT })
+    assert_predicate main_retry.fetch(:status), :success?, main_retry.fetch(:stderr)
+  end
+
+  def test_dispatch_ref_check_precedes_app_token_generation
+    steps = @workflow.fetch("jobs").fetch("release-please").fetch("steps").map { |step| step["name"] }
+    assert_operator steps.index("Validate retry inputs"), :<, steps.index("Generate GitHub App token")
+  end
+
+  ADVANCED_MAIN = "fedcba9876543210fedcba9876543210fedcba98"
+
+  # Runs release resolution and the source-binding guard as one job would.
+  def resolve_and_guard(resolve_env, workflow_commit)
+    defaults = { "CREATED_TAG" => "", "CREATED_COMMIT" => "", "RETRY_TAG" => "", "RETRY_COMMIT" => "" }
+    resolved = run_step("Resolve release to package", defaults.merge(resolve_env))
+    assert_predicate resolved.fetch(:status), :success?, resolved.fetch(:stderr)
+    outputs = File.read(resolved.fetch(:output_path)).lines.to_h { |line| line.chomp.split("=", 2) }
+    return [outputs, nil] unless outputs["should_package"] == "true"
+
+    guard = run_step(
+      "Require the release commit to be the workflow commit",
+      { "RELEASE_COMMIT" => outputs.fetch("commit"), "WORKFLOW_COMMIT" => workflow_commit }
+    )
+    [outputs, guard]
+  end
+
+  def test_release_on_its_own_commit_passes_source_binding
+    _outputs, guard = resolve_and_guard({ "CREATED_TAG" => TAG, "CREATED_COMMIT" => COMMIT }, COMMIT)
+    assert_predicate guard.fetch(:status), :success?, guard.fetch(:stderr)
+  end
+
+  def test_delayed_ordinary_run_fails_closed_when_release_commit_is_older
+    _outputs, guard = resolve_and_guard({ "CREATED_TAG" => TAG, "CREATED_COMMIT" => COMMIT }, ADVANCED_MAIN)
+    refute_predicate guard.fetch(:status), :success?
+    assert_includes guard.fetch(:stderr), "is not the workflow commit #{ADVANCED_MAIN}"
+  end
+
+  def test_new_retry_dispatch_after_main_advances_fails_closed
+    _outputs, guard = resolve_and_guard({ "RETRY_TAG" => TAG, "RETRY_COMMIT" => COMMIT }, ADVANCED_MAIN)
+    refute_predicate guard.fetch(:status), :success?
+    assert_includes guard.fetch(:stderr), "release commit #{COMMIT} is not the workflow commit"
+  end
+
+  def test_retry_dispatch_before_main_advances_passes_source_binding
+    _outputs, guard = resolve_and_guard({ "RETRY_TAG" => TAG, "RETRY_COMMIT" => COMMIT }, COMMIT)
+    assert_predicate guard.fetch(:status), :success?, guard.fetch(:stderr)
+  end
+
+  # A rerun keeps the original github.sha and inputs. Once release-please has
+  # created the release, rerunning the push run resolves nothing to package.
+  def test_push_rerun_after_release_creation_packages_nothing
+    outputs, guard = resolve_and_guard({ "CREATED_TAG" => "", "CREATED_COMMIT" => "" }, COMMIT)
+    assert_equal "false", outputs.fetch("should_package")
+    assert_nil guard
+  end
+
+  def test_release_job_uses_release_environment
+    assert_equal "release", @workflow.fetch("jobs").fetch("release-please").fetch("environment")
+  end
+
+  # Auto-merge is the other consumer of the release App key. Under
+  # pull_request_target, GitHub evaluates environment branch rules against the
+  # default branch, so the main-only release environment admits these runs.
+  def test_auto_merge_job_uses_release_environment_without_deployments
+    automerge = YAML.safe_load(File.read(File.join(ROOT, ".github/workflows/automerge-release-please.yml")), aliases: true)
+    # Psych reads the YAML 1.1 key `on` as true.
+    assert_equal ["pull_request_target"], automerge.fetch(true).keys
+    assert_equal(
+      { "name" => "release", "deployment" => false },
+      automerge.fetch("jobs").fetch("auto-merge").fetch("environment")
+    )
+  end
+
   def test_retry_inputs_must_be_supplied_together
     tag_without_commit = run_step(
       "Validate retry inputs",
@@ -745,12 +831,55 @@ class ReleasePleaseAuthTest < Minitest::Test
     assert_equal "write", token_step.fetch("with").fetch("permission-pull-requests")
   end
 
+  def test_build_provenance_is_attested_and_verified_before_upload
+    names = @steps.map { |step| step["name"] }
+    build = names.index("Build release artifacts")
+    attest = names.index("Attest release archive build provenance")
+    verify = names.index("Verify release archive build provenance")
+    upload = names.index("Upload and verify release artifacts")
+    refute_nil attest
+    refute_nil verify
+    assert_operator build, :<, attest
+    assert_operator attest, :<, verify
+    assert_operator verify, :<, upload
+
+    attest_step = required_step("Attest release archive build provenance")
+    assert_match(/\Aactions\/attest@[0-9a-f]{40}\z/, attest_step.fetch("uses"))
+    assert_equal "dist/octostate_*.tar.gz\ndist/octostate_*.zip\n", attest_step.fetch("with").fetch("subject-path")
+    [attest_step, required_step("Verify release archive build provenance")].each do |step|
+      assert_equal "steps.release.outputs.should_package == 'true'", step.fetch("if")
+    end
+
+    verify_step = required_step("Verify release archive build provenance")
+    assert_equal 'bash .github/scripts/verify-release-provenance.sh dist "${GITHUB_REPOSITORY}" "${SOURCE_DIGEST}"', verify_step.fetch("run")
+    assert_equal "${{ steps.release.outputs.commit }}", verify_step.fetch("env").fetch("SOURCE_DIGEST")
+
+    guard = names.index("Require the release commit to be the workflow commit")
+    refute_nil guard
+    assert_operator names.index("Resolve release to package"), :<, guard
+    assert_operator guard, :<, names.index("Check out the exact release tag")
+    guard_step = required_step("Require the release commit to be the workflow commit")
+    assert_equal "steps.release.outputs.should_package == 'true'", guard_step.fetch("if")
+    assert_equal "${{ github.sha }}", guard_step.fetch("env").fetch("WORKFLOW_COMMIT")
+    assert_equal "${{ steps.release.outputs.commit }}", guard_step.fetch("env").fetch("RELEASE_COMMIT")
+    assert_includes guard_step.fetch("run"), '[[ "${RELEASE_COMMIT}" == "${WORKFLOW_COMMIT}" ]]'
+
+    assert_equal(
+      {
+        "contents" => "write", "issues" => "write", "pull-requests" => "write",
+        "id-token" => "write", "attestations" => "write"
+      },
+      @workflow.fetch("jobs").fetch("release-please").fetch("permissions")
+    )
+  end
+
   def test_workflow_shell_blocks_parse_as_bash
     names = [
       "Check out the exact release tag",
       "Upload and verify release artifacts",
       "Verify Release Please Git authentication",
-      "Validate retry inputs"
+      "Validate retry inputs",
+      "Require the release commit to be the workflow commit"
     ]
     names.each do |name|
       script = required_step(name).fetch("run")
