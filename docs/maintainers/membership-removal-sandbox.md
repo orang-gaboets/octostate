@@ -497,8 +497,8 @@ Resolve each login only in the private session, and do not record it.
    value.
    Fail closed: stop when any of those fields is missing or mismatched,
    when a page is missing, or when `next` remains unread. Do not reuse
-   the 2026-12-09 child list. Do not infer directness from a member
-   listing.
+   the 2026-12-09 child list. Do not infer directness from the
+   membership-status endpoint's state or role alone.
 2. Secret-team eligibility. Hansen can run the privacy read himself.
    The eligibility conclusion still needs the directness result from
    item 1 above.
