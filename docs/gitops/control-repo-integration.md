@@ -152,6 +152,102 @@ repo to execute a saved plan, and it does not prevent GitHub state from changing
 after collection. `config apply --check` remains best-effort, non-mutating
 preflight rather than a transaction guarantee.
 
+## Serializing Mutating Applies
+
+Octostate does not coordinate concurrent invocations. Each live
+`config apply` collects state once, plans in memory and then writes, so two
+applies against the same organization can interleave. The result can be
+failed writes, silent last-writer-wins, or a mix of both configs. Applying
+the current approved config again reconciles supported create and update
+drift, but delete and remove drift is skipped: a team, membership,
+invitation, permission or repository that an older run created and the
+current config omits is left in place and needs separately reviewed cleanup.
+The caller should prevent the interleaving instead.
+
+Run at most one mutating apply per target organization at a time:
+
+- **Acquire coordination before collection,** and hold it through planning,
+  execution and result handling. Acquiring it only around the writes leaves
+  the plan built from stale state.
+- **Key it on a stable target identity:** the GitHub host and the immutable
+  organization ID where available. Don't key it on the token, the checkout or
+  the workflow name, which can differ between runs against the same
+  organization.
+- **Keep read-only work outside it.** `config validate`, `config plan`,
+  `config apply --check`, `audit pull` and `audit diff` don't need it.
+
+In GitHub Actions, put every mutating apply job in the control repository in
+one concurrency group with `cancel-in-progress: false`, so a running apply is
+never cancelled partway through its writes. By default a group holds one
+running and one pending run: a newer queued run replaces the older pending
+one, and runs don't necessarily start in commit order. Concurrency alone
+therefore doesn't guarantee that the newest approved config is applied last.
+
+Once the run holds the group, confirm it is still applying the latest
+approved desired state before calling apply. Keep `--expected-org` and
+`--expected-config-identity` as well. If a newer approved change has
+superseded the run, or its approval can't be established, skip or fail
+without applying.
+
+An illustrative post-merge job:
+
+```yaml
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    concurrency:
+      # One group per target organization: host and organization ID.
+      group: octostate-apply-github.com-<organization-id>
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@<pinned-sha>
+        with:
+          fetch-depth: 0
+      - name: Skip superseded runs
+        run: |
+          git fetch origin main
+          if [[ "$(git rev-parse origin/main)" != "$GITHUB_SHA" ]]; then
+            echo "main has moved past $GITHUB_SHA; skipping superseded apply"
+            exit 0
+          fi
+          echo "current=true" >> "$GITHUB_OUTPUT"
+        id: freshness
+      - name: Apply
+        if: steps.freshness.outputs.current == 'true'
+        env:
+          OCTOSTATE_GITHUB_TOKEN: ${{ secrets.OCTOSTATE_GITHUB_TOKEN }}
+        run: |
+          octostate config apply --config-dir ./config \
+            --expected-org "<trusted-control-repo-organization>" \
+            --expected-config-identity "<identity carried from the approved review>"
+```
+
+The freshness check assumes every merge to `main` is an approved change and
+triggers this job. Adapt it to how the control repository records approval.
+
+Serialization and the freshness check are safety gates, not a delivery
+guarantee. If the latest approved run fails, is cancelled or is displaced from
+the queue, nothing applies that config automatically. Monitor apply runs and
+re-run the latest approved one when needed.
+
+Limits of this approach:
+
+- A concurrency group covers one repository. Other control repositories,
+  local CLI or Go API callers, administrators editing in the GitHub UI and
+  other tools are outside it. Keep a single coordinated mutating path per
+  organization.
+- Changes made outside that path can still land between collection and a
+  write. Apply plans from fresh observations and `config apply --check` runs
+  a preflight, but neither is a transaction.
+- A failed or interrupted apply can leave partial results. Review the result
+  and run a fresh `config plan`. Applying the current approved config again
+  reconciles supported create and update drift, but the plan reports
+  delete and remove drift as non-executable and apply skips it. Extra
+  memberships, invitations, permissions or resources then need separately
+  reviewed cleanup.
+- Nothing here gives transactional writes or organization-wide mutual
+  exclusion.
+
 ## Optional Reusable Configuration-Review Workflow
 
 Octostate publishes
