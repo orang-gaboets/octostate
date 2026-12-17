@@ -583,7 +583,7 @@ func (c *watcherClient) createIssue(ctx context.Context, change watcher.IssueCha
 		return watcher.IssueSnapshot{}, errors.New("workflow incidents changed before create; refusing a possible duplicate")
 	}
 	labels := applyLabelDelta(nil, change.AddLabels, nil)
-	_, _, writeErr := c.client.Issues.Create(ctx, c.repo.Owner, c.repo.Name, &gh.IssueRequest{
+	createdIssue, _, writeErr := c.client.Issues.Create(ctx, c.repo.Owner, c.repo.Name, &gh.IssueRequest{
 		Title: gh.Ptr(change.Title), Body: gh.Ptr(change.Body), Labels: &labels,
 	})
 	readback, readErr := c.listManagedIssues(ctx, change.WorkflowID, change.WorkflowName)
@@ -594,6 +594,17 @@ func (c *watcherClient) createIssue(ctx context.Context, change watcher.IssueCha
 		return watcher.IssueSnapshot{}, fmt.Errorf("read back created issue: %w", readErr)
 	}
 	if len(readback) != len(initial)+1 {
+		// The issue list can omit an issue that was just created. Re-read the
+		// issue identified by the create response instead of creating another.
+		if writeErr == nil && sameIssueSets(initial, readback) {
+			snapshot, ok, err := c.confirmCreatedIssue(ctx, createdIssue, change, labels, initial)
+			if err != nil {
+				return watcher.IssueSnapshot{}, err
+			}
+			if ok {
+				return snapshot, nil
+			}
+		}
 		if writeErr != nil {
 			return watcher.IssueSnapshot{}, fmt.Errorf("issue create outcome is uncertain (%w); readback found %d incidents", writeErr, len(readback))
 		}
@@ -609,13 +620,40 @@ func (c *watcherClient) createIssue(ctx context.Context, change watcher.IssueCha
 		}
 		created = &readback[i]
 	}
-	if created == nil || created.AuthorLogin != c.appLogin || created.State != "open" || created.Title != change.Title || created.Body != change.Body || !sameLabels(created.Labels, labels) {
+	if created == nil || !createdIssueMatches(*created, change, labels, c.appLogin) {
 		if writeErr != nil {
 			return watcher.IssueSnapshot{}, fmt.Errorf("issue create outcome is uncertain (%w); requested incident was not observed", writeErr)
 		}
 		return watcher.IssueSnapshot{}, errors.New("created issue does not match the requested incident")
 	}
 	return *created, nil
+}
+
+// confirmCreatedIssue re-reads the issue named by a successful create response.
+// ok is false when that response does not identify a new issue.
+func (c *watcherClient) confirmCreatedIssue(ctx context.Context, created *gh.Issue, change watcher.IssueChange, labels []string, initial []watcher.IssueSnapshot) (watcher.IssueSnapshot, bool, error) {
+	if created == nil || created.GetNumber() <= 0 {
+		return watcher.IssueSnapshot{}, false, nil
+	}
+	number := created.GetNumber()
+	if _, existed := findIssueSnapshot(initial, number); existed {
+		return watcher.IssueSnapshot{}, false, fmt.Errorf("issue create response identified existing incident #%d", number)
+	}
+	snapshot, err := c.getIssueSnapshot(ctx, number)
+	if err != nil {
+		return watcher.IssueSnapshot{}, false, fmt.Errorf("read back created issue #%d: %w", number, err)
+	}
+	if snapshot.State != "open" {
+		return watcher.IssueSnapshot{}, false, fmt.Errorf("created issue #%d is %s; refusing to modify it", snapshot.Number, snapshot.State)
+	}
+	if !createdIssueMatches(snapshot, change, labels, c.appLogin) {
+		return watcher.IssueSnapshot{}, false, errors.New("created issue does not match the requested incident")
+	}
+	return snapshot, true, nil
+}
+
+func createdIssueMatches(issue watcher.IssueSnapshot, change watcher.IssueChange, labels []string, appLogin string) bool {
+	return issue.AuthorLogin == appLogin && issue.State == "open" && issue.Title == change.Title && issue.Body == change.Body && sameLabels(issue.Labels, labels)
 }
 
 func (c *watcherClient) ensureComments(ctx context.Context, issue watcher.IssueSnapshot, comments []watcher.ManagedComment) (watcher.IssueSnapshot, error) {
