@@ -262,6 +262,11 @@ jobs:
       - name: Test
         run: go test ./... -cover -coverprofile=coverage.out
 
+      - name: Build and smoke-test CLI
+        run: |
+          go build -o "$RUNNER_TEMP/octostate" ./cmd/octostate
+          "$RUNNER_TEMP/octostate" --help
+
   gitops-race:
     name: GitOps race detector
     runs-on: ubuntu-latest
