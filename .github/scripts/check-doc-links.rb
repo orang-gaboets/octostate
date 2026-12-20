@@ -115,33 +115,38 @@ module DocsLinkChecker
     in_fence = false
     fence_char = nil
     fence_len = 0
+    fence_indent = 0
     prev_blank = true
     in_code = false
+    in_comment = false
     list_content = nil
 
     text.each_line.with_index(1) do |raw, line_no|
-      line = raw.chomp
+      line, in_comment = strip_html_comment(raw.chomp, in_comment)
+      structure = strip_blockquote(line)
+      container = list_content || 0
+
       if in_fence
-        in_fence = false if fence_close?(line, fence_char, fence_len)
-        prev_blank = line.strip.empty?
+        in_fence = false if fence_close?(structure, fence_char, fence_len, fence_indent)
+        prev_blank = structure.strip.empty?
         next
       end
 
-      opened = fence_open(line)
+      opened = fence_open(structure, container)
       if opened
         in_fence = true
         in_code = false
-        fence_char, fence_len = opened
+        fence_char, fence_len, fence_indent = opened
         prev_blank = false
         next
       end
 
-      if line.strip.empty?
+      if structure.strip.empty?
         prev_blank = true
         next
       end
 
-      indent = leading_indent(line)
+      indent = leading_indent(structure)
       code_at = list_content.nil? ? 4 : list_content + 4
       if (in_code || prev_blank) && indent >= code_at
         in_code = true
@@ -150,18 +155,18 @@ module DocsLinkChecker
       end
       in_code = false
 
-      item_content = list_item_content_indent(line)
+      item_content = list_item_content_indent(structure)
       nested = list_content && indent >= list_content && indent < list_content + 4
-      if item_content && (indent <= 3 || nested)
+      if item_content && (indent <= container + 3 || nested)
         list_content = item_content
         prev_blank = false
-        yield line_no, line
+        yield line_no, structure
         next
       end
 
       list_content = nil if list_content && indent < list_content
       prev_blank = false
-      yield line_no, line
+      yield line_no, structure
     end
   end
 
@@ -296,16 +301,58 @@ module DocsLinkChecker
     decoded
   end
 
-  def self.fence_open(line)
-    match = /\A {0,3}(`{3,}|~{3,})(.*)\z/.match(line)
+  def self.fence_open(line, container = 0)
+    match = /\A( {#{container},#{container + 3}})(`{3,}|~{3,})(.*)\z/.match(line)
     return nil unless match
-    return nil if match[1].start_with?("`") && match[2].include?("`")
+    return nil if match[2].start_with?("`") && match[3].include?("`")
 
-    [match[1][0], match[1].length]
+    [match[2][0], match[2].length, container]
   end
 
-  def self.fence_close?(line, char, len)
-    line.match?(/\A {0,3}#{Regexp.escape(char)}{#{len},}[ \t]*\z/)
+  def self.fence_close?(line, char, len, container = 0)
+    line.match?(/\A {#{container},#{container + 3}}#{Regexp.escape(char)}{#{len},}[ \t]*\z/)
+  end
+
+  def self.strip_blockquote(line)
+    stripped = line.dup
+    stripped = stripped.sub(/\A {0,3}> ?/, "") while stripped.match?(/\A {0,3}>/)
+    stripped
+  end
+
+  def self.strip_html_comment(line, in_comment)
+    visible = +""
+    index = 0
+    while index < line.length
+      if in_comment
+        close = line.index("-->", index)
+        return [visible, true] unless close
+
+        in_comment = false
+        index = close + 3
+        next
+      end
+
+      if line[index] == "`"
+        length = 1
+        length += 1 while index + length < line.length && line[index + length] == "`"
+        closer = line.index("`" * length, index + length)
+        if closer
+          visible << line[index, closer + length - index]
+          index = closer + length
+          next
+        end
+      end
+
+      if line[index, 4] == "<!--"
+        in_comment = true
+        index += 4
+        next
+      end
+
+      visible << line[index]
+      index += 1
+    end
+    [visible, in_comment]
   end
 
   def self.leading_indent(line)
@@ -465,7 +512,8 @@ module DocsLinkChecker
     text
   end
   private_class_method :check_destination, :format, :read_utf8, :inside?, :markdown?,
-                       :percent_decode, :fence_open, :fence_close?, :leading_indent,
+                       :percent_decode, :fence_open, :fence_close?, :strip_blockquote,
+                       :strip_html_comment, :leading_indent,
                        :list_item_content_indent, :mask_inline_code, :extract_code_spans,
                        :definition_destination, :scan_inline_destinations, :read_destination,
                        :scan_html_destinations, :scan_autolinks, :unescaped?, :decode_entities,

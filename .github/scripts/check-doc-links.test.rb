@@ -157,6 +157,39 @@ class CheckDocLinksTest < Minitest::Test
     end
   end
 
+  def test_ignores_blockquoted_fences_list_fences_and_multiline_comments
+    with_fixture do |dir|
+      write(dir, "README.md", <<~MD)
+        > ```markdown
+        > [quoted](missing-quote.md)
+        > ```
+
+        [after quote](missing-after-quote.md)
+
+        - item
+          - nested
+
+            ```markdown
+            [listed](missing-list.md)
+            ```
+
+            [after list](missing-after-list.md)
+
+        <!--
+        [commented](missing-comment.md)
+        -->
+
+        [after comment](missing-after-comment.md)
+      MD
+
+      assert_equal [
+        "README.md:5: missing file: missing-after-quote.md",
+        "README.md:14: missing file: missing-after-list.md",
+        "README.md:20: missing file: missing-after-comment.md"
+      ], DocsLinkChecker.violations(dir)
+    end
+  end
+
   def test_repository_documentation_passes
     stdout, stderr, status = Open3.capture3(RbConfig.ruby, CHECKER, chdir: ROOT)
 

@@ -42,10 +42,10 @@ class CheckExternalDocLinksTest < Minitest::Test
       "https://ok.example/a" => [{ status: 200 }],
       "https://move.example/old" => [{ status: 301, location: "https://move.example/new" }],
       "https://move.example/new" => [{ status: 200 }],
-      "https://missing.example/gone" => [{ status: 404 }],
-      "https://missing.example/removed" => [{ status: 410 }],
+      "https://missing.example/gone" => [{ status: 404 }, { status: 404 }],
+      "https://missing.example/removed" => [{ status: 410 }, { status: 410 }],
       "https://missing.example/after" => [{ status: 302, location: "https://missing.example/final" }],
-      "https://missing.example/final" => [{ status: 404 }]
+      "https://missing.example/final" => [{ status: 404 }, { status: 404 }]
     )
     sleeps = []
     results = check(
@@ -60,7 +60,7 @@ class CheckExternalDocLinksTest < Minitest::Test
       sleeper: ->(seconds) { sleeps << seconds }
     )
 
-    assert_empty sleeps
+    assert_equal 3, sleeps.length
     assert_equal [:ok, :persistent, :persistent, :persistent, :redirect], results.map(&:classification).sort
     redirect = results.find { |result| result.classification == :redirect }
     assert_equal "https://move.example/new", redirect.final_url
@@ -114,7 +114,7 @@ class CheckExternalDocLinksTest < Minitest::Test
   def test_unsafe_targets_are_not_requested
     calls = []
     resolved = []
-    client = lambda do |uri|
+    client = lambda do |uri, *|
       calls << uri.to_s
       { status: 200 }
     end
@@ -190,11 +190,11 @@ class CheckExternalDocLinksTest < Minitest::Test
 
   def test_budget_exhaustion_does_not_fetch
     calls = []
-    client = lambda do |uri|
+    client = lambda do |uri, *|
       calls << uri.to_s
       { status: 200 }
     end
-    results = check([link("https://ok.example/a")], client: client, deadline: Time.at(0))
+    results = check([link("https://ok.example/a")], client: client, deadline: 0)
 
     assert_empty calls
     assert_equal [:inconclusive], results.map(&:classification)
@@ -211,6 +211,14 @@ class CheckExternalDocLinksTest < Minitest::Test
         [hidden](https://hidden.example/secret)
         ```
 
+        > ```markdown
+        > [quoted](https://hidden.example/quoted)
+        > ```
+
+        <!--
+        [commented](https://hidden.example/commented)
+        -->
+
         <https://ok.example/defined>
         [ref]: https://ok.example/defined
       MD
@@ -219,7 +227,7 @@ class CheckExternalDocLinksTest < Minitest::Test
       summary = File.join(dir, "summary.md")
       code = DocsExternalLinks.run(
         [dir],
-        client: lambda do |uri|
+        client: lambda do |uri, *|
           calls << uri.to_s
           { status: 404 }
         end,
@@ -256,7 +264,7 @@ class CheckExternalDocLinksTest < Minitest::Test
   def test_concurrency_stays_bounded
     started = 0
     mutex = Mutex.new
-    client = lambda do |_uri|
+    client = lambda do |_uri, *|
       mutex.synchronize { started += 1 }
       sleep 0.2
       { status: 200 }
@@ -283,7 +291,7 @@ class CheckExternalDocLinksTest < Minitest::Test
 
   def test_repeated_connection_failures_stop_probing_the_host
     calls = []
-    client = lambda do |uri|
+    client = lambda do |uri, *|
       calls << uri.to_s
       { error: "connection error" }
     end
@@ -324,12 +332,178 @@ class CheckExternalDocLinksTest < Minitest::Test
     server&.close
   end
 
+  def test_http_fetch_stops_a_slow_body_without_draining_it
+    server = TCPServer.new("127.0.0.1", 0)
+    port = server.addr[1]
+    thread = Thread.new do
+      client = server.accept
+      client.readpartial(2048)
+      client.write("HTTP/1.1 200 OK\r\nContent-Length: 8192\r\nConnection: close\r\n\r\n")
+      client.write("a" * 1024)
+      client.flush
+      sleep 2
+      client.write("b" * (8192 - 1024))
+      client.close
+    rescue Errno::EPIPE, Errno::ECONNRESET, IOError
+      nil
+    end
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    result = DocsExternalLinks.http_fetch(URI("http://127.0.0.1:#{port}/large"))
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+    thread.join(3)
+
+    assert_equal 200, result[:status]
+    assert_nil result[:error]
+    assert_operator elapsed, :<, 1
+  ensure
+    server&.close
+  end
+
+  def test_http_fetch_connects_to_the_pinned_address_and_ignores_proxy_env
+    server = TCPServer.new("127.0.0.1", 0)
+    port = server.addr[1]
+    host_header = nil
+    thread = Thread.new do
+      client = server.accept
+      request = client.readpartial(2048)
+      host_header = request[/^Host:\s*(\S+)/i, 1]
+      client.write("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+      client.close
+    end
+    previous = ENV["http_proxy"]
+    ENV["http_proxy"] = "http://127.0.0.1:1"
+    result = DocsExternalLinks.http_fetch(
+      URI("http://pinned.example:#{port}/ok"),
+      ipaddr: "127.0.0.1"
+    )
+    thread.join(2)
+
+    assert_equal 204, result[:status]
+    assert_equal "pinned.example:#{port}", host_header
+  ensure
+    if previous
+      ENV["http_proxy"] = previous
+    else
+      ENV.delete("http_proxy")
+    end
+    server&.close
+  end
+
+  def test_connection_uses_the_validated_address_not_a_later_resolution
+    seen = []
+    client = lambda do |uri, ip, *|
+      seen << [uri.host, ip]
+      { status: 200 }
+    end
+    results = check([link("https://ok.example/a")], client: client, resolver: ->(_host) { ["1.1.1.1"] })
+
+    assert_equal [:ok], results.map(&:classification)
+    refute_empty seen
+    assert seen.all? { |host, ip| host == "ok.example" && ip == "1.1.1.1" }
+
+    resolutions = 0
+    rebound = lambda do |_host|
+      resolutions += 1
+      resolutions == 1 ? ["1.1.1.1"] : ["127.0.0.1"]
+    end
+    rebound_calls = []
+    rebound_client = lambda do |uri, ip, *|
+      rebound_calls << [uri.host, ip]
+      { status: 200 }
+    end
+    rebound_results = check([link("https://ok.example/b")], client: rebound_client, resolver: rebound)
+
+    assert_equal [:excluded], rebound_results.map(&:classification)
+    assert_empty rebound_calls
+  end
+
+  def test_deadline_stops_retries_and_queued_groups_without_more_network
+    now = 0.0
+    clock = -> { now }
+    calls = []
+    resolver_calls = []
+    client = lambda do |uri, *|
+      calls << uri.to_s
+      { status: 500 }
+    end
+    resolver = lambda do |host|
+      resolver_calls << host
+      ["1.1.1.1"]
+    end
+    sleeper = lambda do |_seconds|
+      now = 10.0
+    end
+    results = DocsExternalLinks.check_all(
+      [link("https://slow.example/a", line: 1), link("https://slow.example/b", line: 2)],
+      client: client,
+      resolver: resolver,
+      sleeper: sleeper,
+      deadline: 5.0,
+      clock: clock,
+      concurrency: 1
+    )
+
+    assert_equal ["https://slow.example/a"], calls
+    assert_equal ["slow.example"], resolver_calls.uniq
+    assert_equal ["budget exhausted", "budget exhausted"], results.map(&:detail)
+  end
+
+  def test_redacts_query_and_fragment_values_in_stdout_and_summary
+    Dir.mktmpdir("external-doc-links-") do |dir|
+      File.write(File.join(dir, "README.md"), <<~MD)
+        [secret](https://ok.example/a?token=query-secret#fragment-secret)
+      MD
+      output = StringIO.new
+      summary = File.join(dir, "summary.md")
+      client = lambda do |uri, *|
+        if uri.path == "/a"
+          { status: 302, location: "https://ok.example/b?sig=redirect-secret#redirect-fragment" }
+        else
+          { status: 200 }
+        end
+      end
+      DocsExternalLinks.run(
+        [dir],
+        client: client,
+        resolver: ->(_host) { ["1.1.1.1"] },
+        sleeper: ->(_seconds) {},
+        output: output,
+        summary_path: summary,
+        clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
+      )
+      text = output.string + File.read(summary)
+
+      assert_includes text, "README.md:1"
+      assert_includes text, "token=REDACTED"
+      assert_includes text, "sig=REDACTED"
+      refute_includes text, "query-secret"
+      refute_includes text, "fragment-secret"
+      refute_includes text, "redirect-secret"
+      refute_includes text, "redirect-fragment"
+    end
+  end
+
+  def test_mixed_missing_confirmation_is_not_persistent
+    client, calls = scripted(
+      "https://flaky.example/a" => [{ status: 404 }, { status: 200 }],
+      "https://flaky.example/b" => [{ status: 404 }, { status: 403 }]
+    )
+    results = check(
+      [link("https://flaky.example/a", line: 1), link("https://flaky.example/b", line: 2)],
+      client: client
+    )
+
+    assert_equal [:ok, :inconclusive], results.map(&:classification)
+    assert_equal 4, calls.length
+  end
+
   def check(items, client:, resolver: ->(_host) { ["1.1.1.1"] }, sleeper: ->(_seconds) {},
             concurrency: 1, deadline: nil)
-    deadline ||= Time.now + 30
+    clock = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
+    deadline ||= clock.call + 30
     DocsExternalLinks.check_all(
       items, client: client, resolver: resolver, sleeper: sleeper,
-             deadline: deadline, concurrency: concurrency
+             deadline: deadline, clock: clock, concurrency: concurrency
     )
   end
 
@@ -340,9 +514,12 @@ class CheckExternalDocLinksTest < Minitest::Test
   def scripted(map)
     calls = []
     queues = map.transform_values(&:dup)
-    client = lambda do |uri|
+    client = lambda do |uri, *|
       calls << uri.to_s
-      queues.fetch(uri.to_s).shift
+      response = queues.fetch(uri.to_s).shift
+      raise "unexpected request for #{uri}" if response.nil?
+
+      response
     end
     [client, calls]
   end
