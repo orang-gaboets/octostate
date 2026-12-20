@@ -1618,6 +1618,7 @@ func TestCreateIssueListLagDoesNotCreateTwice(t *testing.T) {
 	}{
 		{name: "direct read fails", create: testIssueJSON(change.Title, change.Body, "open", labels), read: "error", wantErr: "read back created issue #12"},
 		{name: "created issue is closed", create: testIssueJSON(change.Title, change.Body, "open", labels), read: "closed", wantErr: "refusing to modify"},
+		{name: "created issue has unexpected state", create: testIssueJSON(change.Title, change.Body, "open", labels), read: "unexpected", wantErr: "created issue #12 is not open"},
 		{name: "created issue does not match", create: testIssueJSON(change.Title, change.Body, "open", labels), read: "mismatch", wantErr: "does not match"},
 		{name: "create response has no issue number", create: `{}`, read: "unused", wantErr: "found 0 incidents; expected 1"},
 	} {
@@ -1637,6 +1638,8 @@ func TestCreateIssueListLagDoesNotCreateTwice(t *testing.T) {
 						return testResponse(r, http.StatusBadGateway, `{"message":"READ_SENTINEL"}`)
 					case "closed":
 						return testResponse(r, http.StatusOK, testIssueJSON(change.Title, change.Body, "closed", labels))
+					case "unexpected":
+						return testResponse(r, http.StatusOK, testIssueJSON(change.Title, change.Body, "STATE_SENTINEL", labels))
 					case "mismatch":
 						return testResponse(r, http.StatusOK, testIssueJSON("different title", change.Body, "open", labels))
 					default:
@@ -1663,6 +1666,145 @@ func TestCreateIssueListLagDoesNotCreateTwice(t *testing.T) {
 				t.Fatalf("diagnostic exposed API response details: %q", safeDiagnosticError(err))
 			}
 		})
+	}
+}
+
+func TestApplyChangeRejectsReadbackIncidentWithDifferentNumber(t *testing.T) {
+	t.Parallel()
+
+	change := testCreateChange(t)
+	labels := []string{watcher.ManagedLabel, watcher.FailingLabel}
+	creates, commentWrites, lists := 0, 0, 0
+	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		switch {
+		case r.URL.Path == "/repos/orang-gaboets/octostate/labels" && r.Method == http.MethodGet:
+			return testResponse(r, http.StatusOK, `[{"name":"actions-watcher"},{"name":"workflow: failing"},{"name":"workflow: recovered"}]`)
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues" && r.Method == http.MethodGet:
+			lists++
+			if lists == 1 {
+				return testResponse(r, http.StatusOK, `[]`)
+			}
+			return testResponse(r, http.StatusOK, `[`+testIssueJSONNumber(13, change.Title, change.Body, "open", labels)+`]`)
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues" && r.Method == http.MethodPost:
+			creates++
+			return testResponse(r, http.StatusCreated, testIssueJSON(change.Title, change.Body, "open", labels))
+		case strings.HasSuffix(r.URL.Path, "/comments") && r.Method == http.MethodGet:
+			return testResponse(r, http.StatusOK, `[]`)
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/comments"):
+			commentWrites++
+			return testResponse(r, http.StatusCreated, `{"id":1}`)
+		default:
+			return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+		}
+	})
+	api := testWatcherClient(client)
+	if _, err := api.applyChange(context.Background(), change, nil); err == nil || !strings.Contains(err.Error(), "created issue #12 does not match readback incident #13") {
+		t.Fatalf("applyChange error = %v", err)
+	}
+	if creates != 1 || commentWrites != 0 {
+		t.Fatalf("contradictory readback created=%d comments=%d", creates, commentWrites)
+	}
+}
+
+func TestCreateIssueRejectsDirectReadbackWithDifferentNumber(t *testing.T) {
+	t.Parallel()
+
+	change := testCreateChange(t)
+	labels := []string{watcher.ManagedLabel, watcher.FailingLabel}
+	creates := 0
+	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		switch {
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues" && r.Method == http.MethodGet:
+			return testResponse(r, http.StatusOK, `[]`)
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues" && r.Method == http.MethodPost:
+			creates++
+			return testResponse(r, http.StatusCreated, testIssueJSON(change.Title, change.Body, "open", labels))
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12" && r.Method == http.MethodGet:
+			return testResponse(r, http.StatusOK, testIssueJSONNumber(13, change.Title, change.Body, "open", labels))
+		case strings.HasSuffix(r.URL.Path, "/comments") && r.Method == http.MethodGet:
+			return testResponse(r, http.StatusOK, `[]`)
+		default:
+			return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+		}
+	})
+	api := testWatcherClient(client)
+	if _, err := api.createIssue(context.Background(), change, nil); err == nil || !strings.Contains(err.Error(), "issue #12 readback returned a different issue") {
+		t.Fatalf("createIssue error = %v", err)
+	}
+	if creates != 1 {
+		t.Fatalf("issue creates = %d, want 1", creates)
+	}
+}
+
+func TestApplyChangeDeduplicatesLaggingCommittedFailureComment(t *testing.T) {
+	t.Parallel()
+
+	change := testCreateChange(t)
+	labels := []string{watcher.ManagedLabel, watcher.FailingLabel}
+	var comments []map[string]any
+	creates, commentWrites, lists := 0, 0, 0
+	commentsVisible := false
+	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		switch {
+		case r.URL.Path == "/repos/orang-gaboets/octostate/labels" && r.Method == http.MethodGet:
+			return testResponse(r, http.StatusOK, `[{"name":"actions-watcher"},{"name":"workflow: failing"},{"name":"workflow: recovered"}]`)
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues" && r.Method == http.MethodGet:
+			lists++
+			if lists == 1 {
+				return testResponse(r, http.StatusOK, `[]`)
+			}
+			return testResponse(r, http.StatusOK, `[`+testIssueJSON(change.Title, change.Body, "open", labels)+`]`)
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues" && r.Method == http.MethodPost:
+			creates++
+			return testResponse(r, http.StatusCreated, testIssueJSON(change.Title, change.Body, "open", labels))
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12" && r.Method == http.MethodGet:
+			return testResponse(r, http.StatusOK, testIssueJSON(change.Title, change.Body, "open", labels))
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12/comments" && r.Method == http.MethodGet:
+			if !commentsVisible {
+				return testResponse(r, http.StatusOK, `[]`)
+			}
+			encoded, _ := json.Marshal(comments)
+			return testResponse(r, http.StatusOK, string(encoded))
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12/comments" && r.Method == http.MethodPost:
+			commentWrites++
+			var request struct {
+				Body string `json:"body"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Fatalf("decode comment request: %v", err)
+			}
+			comments = append(comments, map[string]any{"id": 1, "body": request.Body, "user": map[string]string{"login": expectedAppSlug + "[bot]"}})
+			return testResponse(r, http.StatusCreated, `{"id":1}`)
+		default:
+			return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+		}
+	})
+	api := testWatcherClient(client)
+	if _, err := api.applyChange(context.Background(), change, nil); err == nil || !strings.Contains(err.Error(), "created watcher comment did not appear in readback") {
+		t.Fatalf("applyChange error = %v", err)
+	}
+	if creates != 1 || commentWrites != 1 || len(comments) != 1 {
+		t.Fatalf("lagging committed comment created=%d comments=%d stored=%d", creates, commentWrites, len(comments))
+	}
+	stored, _ := comments[0]["body"].(string)
+	if stored != change.Comments[0].Body || !strings.Contains(stored, change.Comments[0].Marker) {
+		t.Fatalf("stored comment = %q", stored)
+	}
+
+	commentsVisible = true
+	repair := change
+	repair.Action = watcher.ActionUpdate
+	repair.IssueNumber = 12
+	repair.AddLabels = nil
+	initial := []watcher.IssueSnapshot{{
+		Number: 12, State: "open", AuthorLogin: expectedAppSlug + "[bot]", Title: change.Title, Body: change.Body, Labels: labels,
+		Comments: []watcher.CommentSnapshot{{ID: 1, AuthorLogin: expectedAppSlug + "[bot]", Body: stored}},
+	}}
+	if _, err := api.applyChange(context.Background(), repair, initial); err != nil {
+		t.Fatal(err)
+	}
+	if creates != 1 || commentWrites != 1 || len(comments) != 1 {
+		t.Fatalf("later reconciliation created=%d comments=%d stored=%d", creates, commentWrites, len(comments))
 	}
 }
 

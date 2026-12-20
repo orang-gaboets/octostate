@@ -495,6 +495,9 @@ func (c *watcherClient) getIssueSnapshot(ctx context.Context, number int) (watch
 	if issue == nil || issue.IsPullRequest() {
 		return watcher.IssueSnapshot{}, fmt.Errorf("issue #%d is missing or is a pull request", number)
 	}
+	if issue.GetNumber() != number {
+		return watcher.IssueSnapshot{}, fmt.Errorf("issue #%d readback returned a different issue", number)
+	}
 	return c.issueSnapshot(ctx, issue, issue.GetState() == "open")
 }
 
@@ -626,6 +629,9 @@ func (c *watcherClient) createIssue(ctx context.Context, change watcher.IssueCha
 		}
 		return watcher.IssueSnapshot{}, errors.New("created issue does not match the requested incident")
 	}
+	if writeErr == nil && createdIssue != nil && createdIssue.GetNumber() > 0 && created.Number != createdIssue.GetNumber() {
+		return watcher.IssueSnapshot{}, fmt.Errorf("created issue #%d does not match readback incident #%d", createdIssue.GetNumber(), created.Number)
+	}
 	return *created, nil
 }
 
@@ -643,8 +649,11 @@ func (c *watcherClient) confirmCreatedIssue(ctx context.Context, created *gh.Iss
 	if err != nil {
 		return watcher.IssueSnapshot{}, false, fmt.Errorf("read back created issue #%d: %w", number, err)
 	}
+	if snapshot.Number != number {
+		return watcher.IssueSnapshot{}, false, fmt.Errorf("created issue #%d readback returned a different issue", number)
+	}
 	if snapshot.State != "open" {
-		return watcher.IssueSnapshot{}, false, fmt.Errorf("created issue #%d is %s; refusing to modify it", snapshot.Number, snapshot.State)
+		return watcher.IssueSnapshot{}, false, fmt.Errorf("created issue #%d is not open; refusing to modify it", number)
 	}
 	if !createdIssueMatches(snapshot, change, labels, c.appLogin) {
 		return watcher.IssueSnapshot{}, false, errors.New("created issue does not match the requested incident")
