@@ -318,11 +318,13 @@ Use this order:
 6. Complete the App-cohort verification checklist and link the redacted
    evidence to #352.
 
-### #407 provisioning acceptance checklist — reviewed 2026-12-16 SGT
+### #407 provisioning acceptance checklist — reviewed 2026-12-21 UTC
 
 `PASS (owner attestation)` means the issue history records the result;
 this review did not independently reproduce it. #408-only eligibility
 checks are listed separately and are not #407 provisioning blockers.
+This revision incorporates the sanitized owner-run App-cohort evidence
+below; Hansen's independent review remains pending.
 
 | Acceptance criterion | Status and evidence |
 | --- | --- |
