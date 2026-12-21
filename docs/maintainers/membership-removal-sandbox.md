@@ -328,56 +328,48 @@ checks are listed separately and are not #407 provisioning blockers.
 | --- | --- |
 | Owner, backup, isolated GitHub Free organization, and pinned organization ID | `PASS (owner-side evidence)` — primary `92571864`, backup `62301187`; organization `364924275`, GitHub Free. Dedicated-org isolation is recorded by the owners, not independently rechecked with App credentials. |
 | Private participant consent prerequisite | `PASS (owner attestation)` — reported handled privately; the consent record is not published or inspected here. |
-| Two App identities/installations, all/selected scopes, minimum effective permissions | `BLOCKED` — IDs and intended scopes are owner-UI attestations. App JWT identity, complete installation inventory/binding, effective token permissions, and repository selection are not independently evidenced. |
+| Two App identities/installations, all/selected scopes, minimum effective permissions | `PASS (Ferdinand-run sanitized credential verification; Hansen review pending)` — both App IDs, one sandbox installation per App, active organization bindings, expected repository selection, exact effective permissions, expiry, and repository ID sets are recorded below. |
 | Two harmless private repositories, selected/excluded separation | `PASS (owner-side reads)` — IDs `1483782143` and `1483782546`; the Dec 8 read recorded both private and empty, and the Dec 10 owner read reconfirmed private/non-archived status. App-specific accessible repository sets remain blocked below. |
 | App team fixture IDs, target/control identities and roles | `PASS (owner-side baseline)` — App team IDs `21011467` and `21011477`, target ID `156521721`, retained control ID `92571864`; owner-side reads reported the target active as `member`, the control active as `maintainer`, and the teams visible/closed with `parent: null`. The no-child result is the Dec 9 owner read, not a fresh read. Directness and fresh child-list evidence belong to #408. |
 | Classic PAT actor, control and role | `BLOCKED (explicitly deferred; nonblocking for the two App cohorts)` — no dedicated actor exists in the recorded evidence; personal owner PAT substitution is prohibited. |
-| Secure storage and lifecycle for existing App credentials | `BLOCKED` for actual store presence/access; `PASS (documentation)` for rotation, revocation and recovery steps below. No credential value was accessed. |
+| Secure storage and lifecycle for existing App credentials | `BLOCKED` for actual operating-system credential-store presence/access; `PASS (documentation)` for rotation, revocation and recovery steps below. No secret value was exposed or persisted in the report. |
 | Non-secret manifest, allowlist, cohort boundaries, ownership, serial execution and reset plan | `PASS (documentation and owner-side IDs)` — recorded in this runbook; each restoration still requires separate target-specific authorization under #352. |
-| Read-only provisioning evidence linked to #352 | `BLOCKED` — owner-side administrative evidence is present there, but sanitized, independently reproducible App credential results are not. |
+| Read-only provisioning evidence linked to #352 | `BLOCKED` — sanitized owner-run App credential results are now recorded in this draft PR; a direct link from #352 and Hansen's independent review remain outstanding. |
 | Public-fixture validation | `BLOCKED (explicitly deferred in #352; nonblocking for current two-App provisioning scope)` — both repository fixtures remain private. |
 | No membership removal under #407 | `PASS (issue-history review)` — #407 records no removal or destructive validation; live membership-removal validation remains outside this issue. |
 
-### App-cohort verification evidence — 2026-12-21 SGT
+### App-cohort verification evidence — 2026-12-21 UTC
 
-This report distinguishes existing owner attestations from independent
-verification. The two user-supplied local PEM files were readable for
-this pass and were not copied. An App-all JWT was constructed in memory,
-then one `GET /app` was attempted. The local HTTP client raised a
-transport error without an HTTP response or status. The request may have
-reached GitHub; its result is unknown. No later App-all endpoint was
-called, no installation token was minted, and App-selected was not
-attempted after the transport failure. No key, JWT, or token value was
-printed or written. The actual operating-system credential-store
-location and storage status remain unverified.
+Ferdinand supplied sanitized output from the documented credential
+verification command. The exact execution time was not included. The
+command read the supplied PEM files directly, constructed App JWTs in
+memory, and minted one short-lived installation access token per cohort
+without narrowing permissions or repositories. No key, JWT, or token
+value was printed or persisted. This is owner-run evidence pending
+Hansen's independent review. The actual operating-system credential-
+store location and storage status remain unverified.
 
-| Cohort | Owner-attested baseline | Independent credential evidence | Status |
+| Cohort | Owner-attested baseline | Sanitized credential verification | Status |
 | --- | --- | --- | --- |
-| App-all | App `6061540`; installation `189197055`; repository selection `all`. | One `GET /app` attempted; no HTTP response/status. App identity, installation inventory/binding, `suspended_at`, permissions/expiry, and repository IDs remain unverified. No IAT minted. | `BLOCKED` — local GitHub API transport failed; request outcome unknown. |
-| App-selected | App `6061550`; installation `189197145`; owner UI reports selected access to `fixture-selected` only. | Not attempted after the transport failure on App-all. App identity, installation inventory/binding, `suspended_at`, permissions/expiry, and repository IDs remain unverified. No IAT minted. | `BLOCKED` — no retry from this environment. |
+| App-all | App `6061540`; installation `189197055`; expected repository selection `all`. | `GET /app` matched App `6061540`; paginated `GET /app/installations` returned exactly one installation on one page; organization binding matched installation `189197055` and organization `364924275`, with `suspended_at: null` and selection `all`; token permissions were exactly `members: write` and `metadata: read`, expiring `2026-12-21T16:11:11Z`; paginated repository access returned IDs `1483782143` and `1483782546` on one page. | `PASS (Ferdinand-run; Hansen review pending)` |
+| App-selected | App `6061550`; installation `189197145`; expected selected access to `fixture-selected` only. | `GET /app` matched App `6061550`; paginated `GET /app/installations` returned exactly one installation on one page; organization binding matched installation `189197145` and organization `364924275`, with `suspended_at: null` and selection `selected`; token permissions were exactly `members: write` and `metadata: read`, expiring `2026-12-21T16:11:13Z`; paginated repository access returned ID `1483782143` only on one page. | `PASS (Ferdinand-run; Hansen review pending)` |
 
-The issue history says prior token checks were reported complete, but no
-sanitized per-cohort result was found in the reviewed #352/#407 records.
-Reuse a complete sanitized result if the maintainers have one; check only
-fields it does not cover. Do not repeat completed checks or infer a result
-from the owner-side installation UI.
-
-The immediate blocker is a local HTTP transport failure: the only
-attempted App API request received no response, so there is no status to
-diagnose and no evidence that the App identity was accepted. Do not retry
-from this environment. Ferdinand can complete the documented checks from
-an approved local environment with GitHub API connectivity, using the
-existing keys directly and capturing only sanitized results. The
-operating-system credential-store status still needs a non-secret
-attestation or metadata-only verification. Never export or transfer a
-key, or send a key, JWT, or token in chat, a repository file, or an issue
-comment.
+The prior Dec 10 token-check report did not include sanitized results.
+The results above supersede the earlier transport-blocked attempt in
+this evidence record. No additional credential calls are needed unless
+Hansen identifies a specific evidence gap. The permission response
+supports `members: write` and the recorded `metadata: read`, with no
+extra permission in either installation token. Metadata access remains
+documented as the smallest repository permission needed for selected-
+repository setup/read visibility; its necessity, especially for
+App-all, remains unproven. Never export or transfer a key, or send a
+key, JWT, or token in chat, a repository file, or an issue comment.
 
 ### Remaining action owners
 
 | Owner | Action | Expected result |
 | --- | --- | --- |
-| Ferdinand | First locate any existing sanitized App-all/App-selected evidence and provide it for review. For remaining fields, run the checklist from an approved local environment with GitHub API connectivity, using the existing keys directly; do not repeat fields already evidenced. Verify OS credential-store status using non-secret metadata or attestation. | The #407 checklist records each App identity, exactly one sandbox installation, organization binding with active `suspended_at: null`, effective `members: write` plus `metadata: read` only, expiry, and the complete expected repository ID set. Link the redacted result to #352. |
+| Ferdinand | Verify actual OS credential-store status using non-secret metadata or attestation, then link this sanitized result to #352 through the agreed workflow. Do not repeat the credential checks unless Hansen identifies a specific gap. | Hansen can review the two completed App-cohort results, and the credential-store criterion is resolved or explicitly recorded as a blocker. |
 | Hansen | Independently review the evidence and this runbook after it is available. | Confirm which owner attestations and independently reproduced fields satisfy #407; make the final closure decision. #408 eligibility and live membership-removal validation remain separate. |
 
 ## App-cohort verification checklist
