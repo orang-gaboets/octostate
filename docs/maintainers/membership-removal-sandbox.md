@@ -338,22 +338,23 @@ checks are listed separately and are not #407 provisioning blockers.
 | Public-fixture validation | `BLOCKED (explicitly deferred in #352; nonblocking for current two-App provisioning scope)` — both repository fixtures remain private. |
 | No membership removal under #407 | `PASS (issue-history review)` — #407 records no removal or destructive validation; live membership-removal validation remains outside this issue. |
 
-### App-cohort verification evidence — 2026-12-16 SGT
+### App-cohort verification evidence — 2026-12-21 SGT
 
 This report distinguishes existing owner attestations from independent
-verification. No App-authenticated GitHub API request or installation
-token mint was performed in this session: the existing private keys were
-not accessible through a documented credential-store locator. Metadata-only
-lookups for the two App slugs and App IDs in the current keychain search
-list found no matching item. The service/account labels for the existing
-items are not recorded in the runbook. No unrelated keychain items were
-enumerated, no secret was read, and owner GitHub credentials were not
-substituted.
+verification. The two user-supplied local PEM files were readable for
+this pass and were not copied. An App-all JWT was constructed in memory,
+then one `GET /app` was attempted. The local HTTP client raised a
+transport error without an HTTP response or status. The request may have
+reached GitHub; its result is unknown. No later App-all endpoint was
+called, no installation token was minted, and App-selected was not
+attempted after the transport failure. No key, JWT, or token value was
+printed or written. The actual operating-system credential-store
+location and storage status remain unverified.
 
 | Cohort | Owner-attested baseline | Independent credential evidence | Status |
 | --- | --- | --- | --- |
-| App-all | App `6061540`; installation `189197055`; repository selection `all`. | App identity and full installation inventory: not read. Organization binding and `suspended_at`: not read. No IAT minted; effective permissions/expiry and paginated repository IDs: not read. | `BLOCKED` — existing App-key locator/accessor unavailable. |
-| App-selected | App `6061550`; installation `189197145`; owner UI reports selected access to `fixture-selected` only. | App identity and full installation inventory: not read. Organization binding and `suspended_at`: not read. No IAT minted; effective permissions/expiry and paginated repository IDs: not read. | `BLOCKED` — existing App-key locator/accessor unavailable. |
+| App-all | App `6061540`; installation `189197055`; repository selection `all`. | One `GET /app` attempted; no HTTP response/status. App identity, installation inventory/binding, `suspended_at`, permissions/expiry, and repository IDs remain unverified. No IAT minted. | `BLOCKED` — local GitHub API transport failed; request outcome unknown. |
+| App-selected | App `6061550`; installation `189197145`; owner UI reports selected access to `fixture-selected` only. | Not attempted after the transport failure on App-all. App identity, installation inventory/binding, `suspended_at`, permissions/expiry, and repository IDs remain unverified. No IAT minted. | `BLOCKED` — no retry from this environment. |
 
 The issue history says prior token checks were reported complete, but no
 sanitized per-cohort result was found in the reviewed #352/#407 records.
@@ -361,18 +362,22 @@ Reuse a complete sanitized result if the maintainers have one; check only
 fields it does not cover. Do not repeat completed checks or infer a result
 from the owner-side installation UI.
 
-The immediate blocker is the missing, non-secret service/account locator
-or approved local accessor for each existing App key. Ferdinand must
-identify the existing credential-store item by non-secret metadata or
-configure the approved local credential client to read it. Do not export
-or transfer a key, or send a key, JWT, or token in chat, a repository
-file, or an issue comment.
+The immediate blocker is a local HTTP transport failure: the only
+attempted App API request received no response, so there is no status to
+diagnose and no evidence that the App identity was accepted. Do not retry
+from this environment. Ferdinand can complete the documented checks from
+an approved local environment with GitHub API connectivity, using the
+existing keys directly and capturing only sanitized results. The
+operating-system credential-store status still needs a non-secret
+attestation or metadata-only verification. Never export or transfer a
+key, or send a key, JWT, or token in chat, a repository file, or an issue
+comment.
 
 ### Remaining action owners
 
 | Owner | Action | Expected result |
 | --- | --- | --- |
-| Ferdinand | First locate any existing sanitized App-all/App-selected evidence and provide it for review; then identify each existing key's non-secret credential-store locator or arrange the approved local accessor. Run only fields that existing evidence does not cover. | The #407 checklist records App identity, exactly one sandbox installation, organization binding with active `suspended_at: null`, effective `members: write` plus `metadata: read` only, expiry, and the complete expected repository ID set for each cohort. Link the redacted result to #352. |
+| Ferdinand | First locate any existing sanitized App-all/App-selected evidence and provide it for review. For remaining fields, run the checklist from an approved local environment with GitHub API connectivity, using the existing keys directly; do not repeat fields already evidenced. Verify OS credential-store status using non-secret metadata or attestation. | The #407 checklist records each App identity, exactly one sandbox installation, organization binding with active `suspended_at: null`, effective `members: write` plus `metadata: read` only, expiry, and the complete expected repository ID set. Link the redacted result to #352. |
 | Hansen | Independently review the evidence and this runbook after it is available. | Confirm which owner attestations and independently reproduced fields satisfy #407; make the final closure decision. #408 eligibility and live membership-removal validation remain separate. |
 
 ## App-cohort verification checklist
