@@ -355,6 +355,14 @@ store location and storage status remain unverified.
 | App-all | App `6061540`; installation `189197055`; expected repository selection `all`. | `GET /app` matched App `6061540`; paginated `GET /app/installations` returned exactly one installation on one page; organization binding matched installation `189197055` and organization `364924275`, with `suspended_at: null` and selection `all`; token permissions were exactly `members: write` and `metadata: read`, expiring `2026-12-21T16:11:11Z`; paginated repository access returned IDs `1483782143` and `1483782546` on one page. | `PASS (Ferdinand-run; Hansen review pending)` |
 | App-selected | App `6061550`; installation `189197145`; expected selected access to `fixture-selected` only. | `GET /app` matched App `6061550`; paginated `GET /app/installations` returned exactly one installation on one page; organization binding matched installation `189197145` and organization `364924275`, with `suspended_at: null` and selection `selected`; token permissions were exactly `members: write` and `metadata: read`, expiring `2026-12-21T16:11:13Z`; paginated repository access returned ID `1483782143` only on one page. | `PASS (Ferdinand-run; Hansen review pending)` |
 
+The command's pass conditions also checked installation-inventory
+`target_type: Organization` and `account.type: Organization`, plus
+`account.type: Organization` for each organization binding; those values
+were not printed in the supplied output. The exact execution timestamp
+and REST `total_count` values were not captured. The returned repository
+IDs and page counts are recorded above. Do not repeat credential checks
+solely to recover these omitted values.
+
 The prior Dec 10 token-check report did not include sanitized results.
 The results above supersede the earlier transport-blocked attempt in
 this evidence record. No additional credential calls are needed unless
