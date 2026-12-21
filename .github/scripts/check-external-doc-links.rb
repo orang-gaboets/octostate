@@ -109,14 +109,26 @@ module DocsExternalLinks
   end
 
   def self.default_fetch(uri, ipaddr, remaining)
+    return budget_error if remaining <= 0
+
+    deadline = monotonic_now + remaining
     timeout = [remaining, OPEN_TIMEOUT].min
     read_timeout = [remaining, READ_TIMEOUT].min
-    return { status: nil, location: nil, error: "budget exhausted" } if timeout <= 0 || read_timeout <= 0
-
-    http_fetch(uri, ipaddr: ipaddr, open_timeout: timeout, read_timeout: read_timeout)
+    http_fetch(uri, ipaddr: ipaddr, open_timeout: timeout, read_timeout: read_timeout,
+                    deadline: deadline, clock: method(:monotonic_now))
   end
 
-  def self.http_fetch(uri, ipaddr: nil, open_timeout: OPEN_TIMEOUT, read_timeout: READ_TIMEOUT)
+  def self.http_fetch(uri, ipaddr: nil, open_timeout: OPEN_TIMEOUT, read_timeout: READ_TIMEOUT,
+                      deadline: nil, clock: nil)
+    clock ||= method(:monotonic_now)
+    if deadline
+      remaining = deadline - clock.call
+      return budget_error if remaining <= 0
+
+      open_timeout = [open_timeout, remaining].min
+      read_timeout = [read_timeout, remaining].min
+    end
+
     # nil disables ENV proxy lookup so a proxy cannot bypass the address check.
     http = Net::HTTP.new(uri.host, uri.port, nil)
     http.ipaddr = ipaddr if ipaddr
@@ -132,30 +144,71 @@ module DocsExternalLinks
     request["Accept"] = "*/*"
     status = nil
     location = nil
+    watchdog = start_deadline_watchdog(http, deadline, clock)
     begin
-      http.start do
-        http.request(request) do |response|
-          status = response.code.to_i
-          location = response["location"]
-          location = location.first if location.is_a?(Array)
-          read = 0
-          response.read_body do |chunk|
-            read += chunk.bytesize
-            raise STOP_READING if read >= BODY_LIMIT
+      begin
+        http.start do
+          http.request(request) do |response|
+            status = response.code.to_i
+            location = response["location"]
+            location = location.first if location.is_a?(Array)
+            read = 0
+            response.read_body do |chunk|
+              raise STOP_READING if deadline && clock.call >= deadline
+
+              read += chunk.bytesize
+              raise STOP_READING if read >= BODY_LIMIT
+            end
           end
         end
+      rescue STOP_READING
+        # Status and Location are already captured. Raising skips Net::HTTP's
+        # post-block body drain, and the transport closes the connection.
       end
-    rescue STOP_READING
-      # Status and Location are already captured. Raising skips Net::HTTP's
-      # post-block body drain, and the transport closes the connection.
+      return budget_error if deadline && clock.call >= deadline
+
+      { status: status, location: location, error: nil }
+    rescue Net::OpenTimeout, Net::ReadTimeout
+      deadline && clock.call >= deadline ? budget_error : { status: nil, location: nil, error: "timeout" }
+    rescue OpenSSL::SSL::SSLError
+      deadline && clock.call >= deadline ? budget_error : { status: nil, location: nil, error: "tls error" }
+    rescue SystemCallError, SocketError, IOError
+      deadline && clock.call >= deadline ? budget_error : { status: nil, location: nil, error: "connection error" }
+    ensure
+      stop_deadline_watchdog(watchdog)
+      close_http(http)
     end
-    { status: status, location: location, error: nil }
-  rescue Net::OpenTimeout, Net::ReadTimeout
-    { status: nil, location: nil, error: "timeout" }
-  rescue OpenSSL::SSL::SSLError
-    { status: nil, location: nil, error: "tls error" }
-  rescue SystemCallError, SocketError, IOError
-    { status: nil, location: nil, error: "connection error" }
+  end
+
+  def self.budget_error
+    { status: nil, location: nil, error: "budget exhausted" }
+  end
+
+  def self.start_deadline_watchdog(http, deadline, clock)
+    return nil unless deadline
+
+    Thread.new do
+      loop do
+        remaining = deadline - clock.call
+        break if remaining <= 0
+
+        sleep [remaining, 0.02].min
+      end
+      close_http(http)
+    end
+  end
+
+  def self.stop_deadline_watchdog(watchdog)
+    return unless watchdog
+
+    watchdog.kill
+    watchdog.join
+  end
+
+  def self.close_http(http)
+    http.finish if http.started?
+  rescue IOError, SystemCallError
+    nil
   end
 
   def self.public_ip?(ip)
@@ -177,18 +230,27 @@ module DocsExternalLinks
     return "<unparsed>" if url.nil?
 
     uri = URI.parse(url)
-    uri.user = nil
-    uri.password = nil
-    uri.fragment = nil
-    if uri.query
-      uri.query = uri.query.split("&", -1).map { |pair|
-        key, separator, = pair.partition("=")
-        separator.empty? ? key : "#{key}=REDACTED"
-      }.join("&")
-    end
-    uri.to_s
+    shown = "#{origin_of(uri)}#{uri.path}"
+    shown += "?<redacted>" if uri.query
+    shown += "#<redacted>" if uri.fragment
+    shown
   rescue URI::InvalidURIError, URI::InvalidComponentError
     "<unparsed>"
+  end
+
+  def self.redact_origin(url)
+    return "<unparsed>" if url.nil?
+
+    origin_of(URI.parse(url))
+  rescue URI::InvalidURIError, URI::InvalidComponentError
+    "<unparsed>"
+  end
+
+  def self.origin_of(uri)
+    origin = "#{uri.scheme}://#{uri.host}"
+    default_port = uri.scheme == "https" ? 443 : 80
+    origin += ":#{uri.port}" if uri.port && uri.port != default_port
+    origin
   end
 
   def self.render(results, references:)
@@ -280,9 +342,12 @@ module DocsExternalLinks
         return [:inconclusive, reason, nil]
       end
 
-      outcome = with_retries(current, client, resolver, sleeper, deadline, clock, ipaddr)
+      outcome = with_retries(current, client, resolver, sleeper, deadline, clock, ipaddr, gate, host)
       if outcome[:error] == "budget exhausted"
         return [:inconclusive, "budget exhausted", nil]
+      end
+      if ["host rate limited", "host unavailable"].include?(outcome[:error])
+        return [:inconclusive, outcome[:error], nil]
       end
       if outcome[:error]
         gate.note_soft_failure(host)
@@ -318,7 +383,8 @@ module DocsExternalLinks
         return [redirected ? :redirect : :ok, status.to_s, final]
       end
       if PERSISTENT_STATUSES.include?(status)
-        return confirm_persistent(current, status, final, redirected, client, resolver, sleeper, deadline, clock)
+        return confirm_persistent(current, status, final, redirected, client, resolver, sleeper,
+                                  deadline, clock, gate)
       end
 
       return [:inconclusive, status.to_s, final]
@@ -326,14 +392,22 @@ module DocsExternalLinks
     [:inconclusive, "too many redirects", nil]
   end
 
-  def self.confirm_persistent(url, status, final, redirected, client, resolver, sleeper, deadline, clock)
+  def self.confirm_persistent(url, status, final, redirected, client, resolver, sleeper, deadline, clock, gate)
     return [:inconclusive, "budget exhausted", final] if expired?(deadline, clock)
+
+    host = URI(url).host.to_s.downcase
+    if (reason = gate.blocked?(host))
+      return [:inconclusive, reason, final]
+    end
 
     wait = [backoff(0), deadline - clock.call].min
     return [:inconclusive, "budget exhausted", final] if wait <= 0
 
     sleeper.call(wait)
     return [:inconclusive, "budget exhausted", final] if expired?(deadline, clock)
+    if (reason = gate.blocked?(host))
+      return [:inconclusive, reason, final]
+    end
 
     safety, detail, ipaddr = target_safety(url, resolver, deadline: deadline, clock: clock)
     return [safety_class(safety), detail, final] unless safety == :ok
@@ -341,17 +415,27 @@ module DocsExternalLinks
     remaining = deadline - clock.call
     outcome = client.call(URI(url), ipaddr, remaining) || { status: nil, location: nil, error: "connection error" }
     return [:inconclusive, "budget exhausted", final] if outcome[:error] == "budget exhausted"
-    return [:inconclusive, outcome[:error], final] if outcome[:error]
+    if outcome[:error]
+      gate.note_soft_failure(host)
+      return [:inconclusive, outcome[:error], final]
+    end
+    if outcome[:status] == 429
+      gate.block(host, "host rate limited")
+      return [:inconclusive, "429", final]
+    end
     return [:persistent, status.to_s, final] if PERSISTENT_STATUSES.include?(outcome[:status])
     return [:inconclusive, outcome[:status].to_s, final] unless (200..299).cover?(outcome[:status])
 
     [redirected ? :redirect : :ok, outcome[:status].to_s, final]
   end
 
-  def self.with_retries(url, client, resolver, sleeper, deadline, clock, ipaddr)
+  def self.with_retries(url, client, resolver, sleeper, deadline, clock, ipaddr, gate, host)
     last = nil
     MAX_ATTEMPTS.times do |attempt|
       return({ status: nil, location: nil, error: "budget exhausted" }) if expired?(deadline, clock)
+      if (reason = gate.blocked?(host))
+        return({ status: nil, location: nil, error: reason })
+      end
 
       if attempt.positive?
         safety, detail, ipaddr = target_safety(url, resolver, deadline: deadline, clock: clock)
@@ -465,8 +549,8 @@ module DocsExternalLinks
   def self.row(result)
     sources = result.sources.map { |file, line| "#{file}:#{line}" }.join(", ")
     shown = redact(result.url)
-    if result.final_url && result.final_url != request_url(result.url)
-      shown = "#{shown} -> #{redact(result.final_url)}"
+      if result.final_url && result.final_url != request_url(result.url)
+      shown = "#{shown} -> #{redact_origin(result.final_url)}"
     end
     "- #{sources} #{shown} (#{result.detail})"
   end
@@ -492,7 +576,8 @@ module DocsExternalLinks
                        :confirm_persistent, :with_retries, :backoff, :target_safety,
                        :special_use_host?, :ip_literal?, :group_links, :request_url,
                        :append_section, :row, :default_resolver, :default_sleep,
-                       :monotonic_now, :expired?, :default_fetch
+                       :monotonic_now, :expired?, :budget_error, :start_deadline_watchdog,
+                       :stop_deadline_watchdog, :close_http, :origin_of
 end
 
 exit DocsExternalLinks.run if $PROGRAM_NAME == __FILE__

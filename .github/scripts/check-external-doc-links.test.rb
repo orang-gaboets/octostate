@@ -474,13 +474,111 @@ class CheckExternalDocLinksTest < Minitest::Test
       text = output.string + File.read(summary)
 
       assert_includes text, "README.md:1"
-      assert_includes text, "token=REDACTED"
-      assert_includes text, "sig=REDACTED"
+      assert_includes text, "https://ok.example/a?<redacted>#<redacted>"
+      assert_includes text, "-> https://ok.example"
       refute_includes text, "query-secret"
       refute_includes text, "fragment-secret"
       refute_includes text, "redirect-secret"
       refute_includes text, "redirect-fragment"
+      refute_includes text, "/b"
     end
+  end
+
+  def test_redacts_opaque_queries_and_redirect_paths
+    Dir.mktmpdir("external-doc-links-") do |dir|
+      File.write(File.join(dir, "README.md"), "[opaque](https://ok.example/a?synthetic-secret)\n")
+      output = StringIO.new
+      summary = File.join(dir, "summary.md")
+      client = lambda do |uri, *|
+        if uri.path == "/a"
+          { status: 302, location: "https://ok.example/redirect-secret-path?opaque-redirect" }
+        else
+          { status: 200 }
+        end
+      end
+      DocsExternalLinks.run(
+        [dir],
+        client: client,
+        resolver: ->(_host) { ["1.1.1.1"] },
+        sleeper: ->(_seconds) {},
+        output: output,
+        summary_path: summary,
+        clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
+      )
+      stdout = output.string
+      summary_text = File.read(summary)
+
+      [stdout, summary_text].each do |text|
+        assert_includes text, "https://ok.example/a?<redacted>"
+        assert_includes text, "-> https://ok.example"
+        refute_includes text, "synthetic-secret"
+        refute_includes text, "redirect-secret-path"
+        refute_includes text, "opaque-redirect"
+      end
+    end
+  end
+
+  def test_wall_clock_deadline_stops_a_trickling_response
+    server = TCPServer.new("127.0.0.1", 0)
+    port = server.addr[1]
+    thread = Thread.new do
+      client = server.accept
+      client.readpartial(2048)
+      client.write("HTTP/1.1 200 OK\r\nContent-Length: 20\r\nConnection: close\r\n\r\n")
+      20.times do
+        client.write("x")
+        client.flush
+        sleep 0.15
+      end
+      client.close
+    rescue Errno::EPIPE, Errno::ECONNRESET, IOError
+      nil
+    end
+    calls = []
+    clock = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
+    client = lambda do |uri, _ip, remaining|
+      calls << uri.path
+      DocsExternalLinks.http_fetch(
+        URI("http://127.0.0.1:#{port}#{uri.path}"),
+        ipaddr: "127.0.0.1",
+        deadline: clock.call + remaining,
+        clock: clock
+      )
+    end
+    started = clock.call
+    results = DocsExternalLinks.check_all(
+      [link("https://ok.example/slow", line: 1), link("https://ok.example/later", line: 2)],
+      client: client,
+      resolver: ->(_host) { ["1.1.1.1"] },
+      sleeper: ->(_seconds) {},
+      deadline: started + 0.4,
+      clock: clock,
+      concurrency: 1
+    )
+    elapsed = clock.call - started
+    thread.join(4)
+
+    assert_equal ["/slow"], calls
+    assert_equal "budget exhausted", results.find { |result| result.url.end_with?("/slow") }.detail
+    assert_equal "budget exhausted", results.find { |result| result.url.end_with?("/later") }.detail
+    assert_operator elapsed, :<, 1.2
+  ensure
+    server&.close
+  end
+
+  def test_confirmation_rate_limit_blocks_later_urls_on_the_same_host
+    client, calls = scripted(
+      "https://limited.example/a" => [{ status: 404 }, { status: 429 }],
+      "https://limited.example/b" => [{ status: 200 }]
+    )
+    results = check(
+      [link("https://limited.example/a", line: 1), link("https://limited.example/b", line: 2)],
+      client: client
+    )
+
+    assert_equal ["https://limited.example/a", "https://limited.example/a"], calls
+    assert_equal "429", results.find { |result| result.url.end_with?("/a") }.detail
+    assert_equal "host rate limited", results.find { |result| result.url.end_with?("/b") }.detail
   end
 
   def test_mixed_missing_confirmation_is_not_persistent

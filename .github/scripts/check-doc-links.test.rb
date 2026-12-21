@@ -190,6 +190,35 @@ class CheckDocLinksTest < Minitest::Test
     end
   end
 
+  def test_unclosed_comment_markers_inside_code_do_not_hide_later_links
+    with_fixture do |dir|
+      write(dir, "README.md", <<~MD)
+        ```html
+        <!--
+        ```
+
+        [after fence](missing-after-fence.md)
+
+        # After fence
+
+        paragraph
+
+            <!--
+            [hidden](missing-indented.md)
+
+        [after indent](missing-after-indent.md)
+
+        [heading](#after-fence)
+      MD
+
+      assert_equal [
+        "README.md:5: missing file: missing-after-fence.md",
+        "README.md:14: missing file: missing-after-indent.md"
+      ], DocsLinkChecker.violations(dir)
+      assert_includes DocsLinkChecker.heading_ids(File.read(File.join(dir, "README.md"))), "after-fence"
+    end
+  end
+
   def test_repository_documentation_passes
     stdout, stderr, status = Open3.capture3(RbConfig.ruby, CHECKER, chdir: ROOT)
 

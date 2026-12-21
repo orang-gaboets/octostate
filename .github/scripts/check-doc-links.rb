@@ -122,14 +122,18 @@ module DocsLinkChecker
     list_content = nil
 
     text.each_line.with_index(1) do |raw, line_no|
-      line, in_comment = strip_html_comment(raw.chomp, in_comment)
-      structure = strip_blockquote(line)
+      structure = strip_blockquote(raw.chomp)
       container = list_content || 0
 
       if in_fence
         in_fence = false if fence_close?(structure, fence_char, fence_len, fence_indent)
         prev_blank = structure.strip.empty?
         next
+      end
+
+      if in_comment
+        structure, in_comment = strip_html_comment(structure, true)
+        next if structure.strip.empty?
       end
 
       opened = fence_open(structure, container)
@@ -154,6 +158,12 @@ module DocsLinkChecker
         next
       end
       in_code = false
+
+      structure, in_comment = strip_html_comment(structure, false)
+      if structure.strip.empty?
+        prev_blank = !in_comment
+        next
+      end
 
       item_content = list_item_content_indent(structure)
       nested = list_content && indent >= list_content && indent < list_content + 4

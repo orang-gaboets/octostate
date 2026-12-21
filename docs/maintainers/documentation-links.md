@@ -93,7 +93,8 @@ multi-line HTML comment, each followed by a real prose link.
   spaces past the current list item, including a nested list, and a fence
   inside a blockquote is recognized after the `>` markers.
 - HTML comments are ignored, including a comment that spans lines. A comment
-  marker inside inline code does not start a comment.
+  marker inside inline code, a fenced code block, or an indented code block
+  does not start a comment.
 - Reference definitions are checked where the URL is written. An undefined
   `[label]` is ordinary text, not a broken link.
 - Destinations are read from a single line. Backslash escapes in a destination
@@ -144,13 +145,16 @@ short backoff and requests the same URL again. It is persistent only when
 that confirmation is also 404 or 410. If the confirmation is 2xx, the link is
 OK, or a redirect when the first response followed a redirect. Any other
 confirmation, including 401, 403, a timeout, or a redirect, is inconclusive
-and does not fail the job.
+and does not fail the job. The confirmation uses the same host gate as the
+first request. A 429 on confirmation blocks later requests to that host, and
+a confirmation timeout, TLS error, or connection error counts toward the
+soft-failure limit.
 
-Reports redact URL secrets. Userinfo is removed. Query values are replaced
-with `REDACTED` and query keys are kept. Fragments are dropped. The same
-redaction applies to the original URL and to a server-supplied redirect
-destination, in both stdout and the job summary. Source file and line stay
-in the report.
+Reports redact URL secrets. Userinfo is removed. The whole query is replaced
+with `?<redacted>` and the whole fragment with `#<redacted>`, including a
+query that has no `=`. A server-supplied redirect destination is reported
+only as its origin: scheme, host, and a non-default port. Source file and
+line stay in the report, in both stdout and the job summary.
 
 Retries apply to timeouts and to 408, 500, 502, 503, and 504. There are three
 attempts, with a short backoff capped at two seconds. 429 is not retried.
@@ -161,9 +165,12 @@ statuses do not skip the host.
 
 The run budget uses a monotonic clock. The deadline is checked before DNS
 resolution and before each request, retry, and confirmation. DNS, connect
-timeout, read timeout, and backoff are capped by the remaining time. After
-the deadline, queued URLs are inconclusive and no further DNS or HTTP request
-is made.
+timeout, read timeout, and backoff are capped by the remaining time. Each
+HTTP request is also limited to the remaining wall-clock time. A trickling
+response cannot extend the request by resetting the read timeout. When that
+deadline expires, the connection is closed and the URL is inconclusive with
+`budget exhausted`. After the deadline, queued URLs are inconclusive and no
+further DNS or HTTP request is made.
 
 Bounds, per run:
 
