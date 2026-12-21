@@ -464,11 +464,20 @@ only the checks for fields it does not cover.
    Record: cohort, page count, returned repository IDs, and total count.
    Fail closed if a page is missing, any ID is unexpected, or the set
    differs. Do not change repository access.
-### #408-only fresh eligibility checks
+### #408-only fixture-readiness notes (partial; not a live preflight)
 
-These are not #407 provisioning closure criteria. Keep live eligibility
-and membership-removal validation under #408 and #352. They need
-Ferdi's local credential client and a token that passed the #407 checks.
+These notes cover fixture privacy, hierarchy, team-member listings, and
+the private consent prerequisite. They are not a complete #408
+eligibility checklist and do not establish live eligibility. The
+historical #407 credential verification above cannot substitute for
+verification of the actual #408 execution credential, its identity,
+permissions, selection, and expiry. The full [#408 preflight contract](https://github.com/orang-gaboets/octostate/issues/408)
+also requires fresh ordinary active organization membership and pinned
+identity checks, external-management rejection, consistent state reads,
+sufficient expiry runway, and separate maintainer authorization for the
+live read-only preflight. Keep live eligibility and membership-removal
+validation under #408 and #352; this section authorizes neither.
+
 Resolve each login only in the private session, and do not record it.
 
 1. Fresh membership and team eligibility. For each App team, use its
