@@ -330,7 +330,7 @@ checks are listed separately and are not #407 provisioning blockers.
 | Private participant consent prerequisite | `PASS (owner attestation)` — reported handled privately; the consent record is not published or inspected here. |
 | Two App identities/installations, all/selected scopes, effective permissions and expiry | `PASS (Ferdinand-run sanitized credential verification; Hansen review pending)` — both App IDs, one sandbox installation per App, active organization bindings, expected repository selection, exact effective permissions, expiry, and repository ID sets are recorded below. |
 | Minimum-permission rationale for `metadata: read` | `BLOCKED (owner/maintainer review)` — the rationale for selected-repository setup/read visibility is documented below, but the need for `metadata: read` on App-all remains unproven. No permission changes are authorized. |
-| Two harmless private repositories, selected/excluded separation | `PASS (owner-side reads)` — IDs `1483782143` and `1483782546`; the Dec 8 read recorded both private and empty, and the Dec 10 owner read reconfirmed private/non-archived status. App-specific accessible repository sets remain blocked below. |
+| Two harmless private repositories, selected/excluded separation | `PASS (owner-side reads and App credential evidence)` — IDs `1483782143` and `1483782546`; the Dec 8 read recorded both private and empty, and the Dec 10 owner read reconfirmed private/non-archived status. The App-specific accessible repository sets are recorded in the credential evidence below. |
 | App team fixture IDs, target/control identities and roles | `PASS (owner-side baseline)` — App team IDs `21011467` and `21011477`, target ID `156521721`, retained control ID `92571864`; owner-side reads reported the target active as `member`, the control active as `maintainer`, and the teams visible/closed with `parent: null`. The no-child result is the Dec 9 owner read, not a fresh read. Directness and fresh child-list evidence belong to #408. |
 | Classic PAT actor, control and role | `BLOCKED (explicitly deferred; nonblocking for the two App cohorts)` — no dedicated actor exists in the recorded evidence; personal owner PAT substitution is prohibited. |
 | Secure storage and lifecycle for existing App credentials | `BLOCKED` for actual operating-system credential-store presence/access; `PASS (documentation)` for rotation, revocation and recovery steps below. No secret value was exposed or persisted in the report. |
@@ -519,14 +519,16 @@ Resolve each login only in the private session, and do not record it.
 
 ### Three blocker groups
 
-#407 provisioning. The complete, independently reviewable App identity
-and installation inventory/binding, effective permissions and expiry,
-and paginated repository-access results are not recorded for either
-cohort. Steps 2 through 5 above cover only missing fields; reuse valid
-sanitized evidence where available. The current credential locator and
-actual OS-store presence are also unresolved. The classic PAT and public
-fixture items are explicitly deferred and do not block the two App
-cohorts under the agreed scope.
+#407 provisioning. Ferdinand-run sanitized results now record App
+identity, one installation per cohort, organization binding and active
+`suspended_at: null`, effective permissions and expiry, and the complete
+paginated repository ID sets for both Apps. Hansen's independent review
+is pending. Actual OS credential-store presence and location remain
+unverified; the need for `metadata: read` on App-all remains unproven;
+and the sanitized results still need a direct link from #352. Reuse the
+recorded results and do not repeat credential checks unless Hansen
+identifies a specific gap. Classic PAT and public-fixture validation are
+explicitly deferred and do not block the agreed two-App scope.
 
 #408 offline gate. #408 stays open.
 [#414](https://github.com/orang-gaboets/octostate/pull/414) is merged
