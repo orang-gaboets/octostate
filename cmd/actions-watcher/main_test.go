@@ -1434,6 +1434,443 @@ func TestPatchIssueAcceptsAmbiguousWriteWhenReadbackMatches(t *testing.T) {
 	}
 }
 
+func TestApplyChangePostsFirstFailureCommentOnCreate(t *testing.T) {
+	t.Parallel()
+
+	for _, listLags := range []bool{false, true} {
+		t.Run(fmt.Sprintf("list lag %t", listLags), func(t *testing.T) {
+			t.Parallel()
+			change := testCreateChange(t)
+			labels := []string{watcher.ManagedLabel, watcher.FailingLabel}
+			var comments []map[string]any
+			creates, commentWrites, patches := 0, 0, 0
+			client := testGitHubClient(t, func(r *http.Request) *http.Response {
+				switch {
+				case r.URL.Path == "/repos/orang-gaboets/octostate/labels" && r.Method == http.MethodGet:
+					return testResponse(r, http.StatusOK, `[{"name":"actions-watcher"},{"name":"workflow: failing"},{"name":"workflow: recovered"}]`)
+				case r.URL.Path == "/repos/orang-gaboets/octostate/issues" && r.Method == http.MethodGet:
+					if creates == 0 || listLags {
+						return testResponse(r, http.StatusOK, `[]`)
+					}
+					return testResponse(r, http.StatusOK, `[`+testIssueJSON(change.Title, change.Body, "open", labels)+`]`)
+				case r.URL.Path == "/repos/orang-gaboets/octostate/issues" && r.Method == http.MethodPost:
+					creates++
+					return testResponse(r, http.StatusCreated, testIssueJSON(change.Title, change.Body, "open", labels))
+				case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12" && r.Method == http.MethodGet:
+					return testResponse(r, http.StatusOK, testIssueJSON(change.Title, change.Body, "open", labels))
+				case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12/comments" && r.Method == http.MethodGet:
+					encoded, _ := json.Marshal(comments)
+					return testResponse(r, http.StatusOK, string(encoded))
+				case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12/comments" && r.Method == http.MethodPost:
+					commentWrites++
+					var request struct {
+						Body string `json:"body"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+						t.Fatalf("decode comment request: %v", err)
+					}
+					comments = append(comments, map[string]any{"id": len(comments) + 1, "body": request.Body, "user": map[string]string{"login": expectedAppSlug + "[bot]"}})
+					return testResponse(r, http.StatusCreated, `{"id":1}`)
+				case r.Method == http.MethodPatch:
+					patches++
+					return testResponse(r, http.StatusOK, `{}`)
+				default:
+					return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+				}
+			})
+			api := testWatcherClient(client)
+			if _, err := api.applyChange(context.Background(), change, nil); err != nil {
+				t.Fatal(err)
+			}
+			if creates != 1 || commentWrites != 1 || patches != 0 || len(comments) != 1 {
+				t.Fatalf("creates=%d comments=%d patches=%d stored=%d", creates, commentWrites, patches, len(comments))
+			}
+			posted, _ := comments[0]["body"].(string)
+			for _, want := range []string{
+				change.Comments[0].Marker,
+				"https://github.com/orang-gaboets/octostate/actions/runs/51/attempts/1",
+				"2026-11-28T10:00:00Z",
+				strings.Repeat("a", 40),
+				"`test`",
+			} {
+				if !strings.Contains(posted, want) {
+					t.Errorf("posted comment missing %q\n%s", want, posted)
+				}
+			}
+
+			repeat := change
+			repeat.Action = watcher.ActionUpdate
+			repeat.IssueNumber = 12
+			repeat.AddLabels = nil
+			initial := []watcher.IssueSnapshot{{
+				Number: 12, State: "open", AuthorLogin: expectedAppSlug + "[bot]", Title: change.Title, Body: change.Body, Labels: labels,
+				Comments: []watcher.CommentSnapshot{{ID: 1, AuthorLogin: expectedAppSlug + "[bot]", Body: posted}},
+			}}
+			if _, err := api.applyChange(context.Background(), repeat, initial); err != nil {
+				t.Fatal(err)
+			}
+			if creates != 1 || commentWrites != 1 {
+				t.Fatalf("repeated delivery created=%d comments=%d", creates, commentWrites)
+			}
+		})
+	}
+}
+
+func TestApplyChangeRepairsUnclearFailureCommentWithoutAnotherCreate(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		status int
+		want   string
+	}{
+		{name: "comment write fails", status: http.StatusInternalServerError, want: "comment outcome is uncertain"},
+		{name: "comment readback misses the write", status: http.StatusCreated, want: "created watcher comment did not appear in readback"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			change := testCreateChange(t)
+			labels := []string{watcher.ManagedLabel, watcher.FailingLabel}
+			var comments []map[string]any
+			creates, commentWrites := 0, 0
+			client := testGitHubClient(t, func(r *http.Request) *http.Response {
+				switch {
+				case r.URL.Path == "/repos/orang-gaboets/octostate/labels" && r.Method == http.MethodGet:
+					return testResponse(r, http.StatusOK, `[{"name":"actions-watcher"},{"name":"workflow: failing"},{"name":"workflow: recovered"}]`)
+				case r.URL.Path == "/repos/orang-gaboets/octostate/issues" && r.Method == http.MethodGet:
+					if creates == 0 {
+						return testResponse(r, http.StatusOK, `[]`)
+					}
+					return testResponse(r, http.StatusOK, `[`+testIssueJSON(change.Title, change.Body, "open", labels)+`]`)
+				case r.URL.Path == "/repos/orang-gaboets/octostate/issues" && r.Method == http.MethodPost:
+					creates++
+					return testResponse(r, http.StatusCreated, testIssueJSON(change.Title, change.Body, "open", labels))
+				case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12" && r.Method == http.MethodGet:
+					return testResponse(r, http.StatusOK, testIssueJSON(change.Title, change.Body, "open", labels))
+				case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12/comments" && r.Method == http.MethodGet:
+					encoded, _ := json.Marshal(comments)
+					return testResponse(r, http.StatusOK, string(encoded))
+				case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12/comments" && r.Method == http.MethodPost:
+					commentWrites++
+					if commentWrites == 1 {
+						return testResponse(r, tc.status, `{"message":"COMMENT_SENTINEL"}`)
+					}
+					var request struct {
+						Body string `json:"body"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+						t.Fatalf("decode comment request: %v", err)
+					}
+					comments = append(comments, map[string]any{"id": 1, "body": request.Body, "user": map[string]string{"login": expectedAppSlug + "[bot]"}})
+					return testResponse(r, http.StatusCreated, `{"id":1}`)
+				default:
+					return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+				}
+			})
+			api := testWatcherClient(client)
+			err := error(nil)
+			if _, err = api.applyChange(context.Background(), change, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("applyChange error = %v, want %q", err, tc.want)
+			}
+			if creates != 1 || commentWrites != 1 || len(comments) != 0 {
+				t.Fatalf("unclear write created=%d comments=%d stored=%d", creates, commentWrites, len(comments))
+			}
+			if strings.Contains(safeDiagnosticError(err), "COMMENT_SENTINEL") {
+				t.Fatalf("diagnostic exposed comment API details: %q", safeDiagnosticError(err))
+			}
+
+			repair := change
+			repair.Action = watcher.ActionUpdate
+			repair.IssueNumber = 12
+			repair.AddLabels = nil
+			initial := []watcher.IssueSnapshot{{
+				Number: 12, State: "open", AuthorLogin: expectedAppSlug + "[bot]", Title: change.Title, Body: change.Body, Labels: labels,
+			}}
+			if _, err := api.applyChange(context.Background(), repair, initial); err != nil {
+				t.Fatal(err)
+			}
+			if creates != 1 || commentWrites != 2 || len(comments) != 1 {
+				t.Fatalf("repair created=%d comments=%d stored=%d", creates, commentWrites, len(comments))
+			}
+			if _, err := api.applyChange(context.Background(), repair, []watcher.IssueSnapshot{{
+				Number: 12, State: "open", AuthorLogin: expectedAppSlug + "[bot]", Title: change.Title, Body: change.Body, Labels: labels,
+				Comments: []watcher.CommentSnapshot{{ID: 1, AuthorLogin: expectedAppSlug + "[bot]", Body: change.Comments[0].Body}},
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			if creates != 1 || commentWrites != 2 {
+				t.Fatalf("repeat after repair created=%d comments=%d", creates, commentWrites)
+			}
+		})
+	}
+}
+
+func TestCreateIssueListLagDoesNotCreateTwice(t *testing.T) {
+	t.Parallel()
+
+	change := testCreateChange(t)
+	labels := []string{watcher.ManagedLabel, watcher.FailingLabel}
+	for _, tc := range []struct {
+		name    string
+		create  string
+		read    string
+		wantErr string
+	}{
+		{name: "direct read fails", create: testIssueJSON(change.Title, change.Body, "open", labels), read: "error", wantErr: "read back created issue #12"},
+		{name: "created issue is closed", create: testIssueJSON(change.Title, change.Body, "open", labels), read: "closed", wantErr: "refusing to modify"},
+		{name: "created issue has unexpected state", create: testIssueJSON(change.Title, change.Body, "open", labels), read: "unexpected", wantErr: "created issue #12 is not open"},
+		{name: "created issue does not match", create: testIssueJSON(change.Title, change.Body, "open", labels), read: "mismatch", wantErr: "does not match"},
+		{name: "create response has no issue number", create: `{}`, read: "unused", wantErr: "found 0 incidents; expected 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			creates := 0
+			client := testGitHubClient(t, func(r *http.Request) *http.Response {
+				switch {
+				case r.URL.Path == "/repos/orang-gaboets/octostate/issues" && r.Method == http.MethodGet:
+					return testResponse(r, http.StatusOK, `[]`)
+				case r.URL.Path == "/repos/orang-gaboets/octostate/issues" && r.Method == http.MethodPost:
+					creates++
+					return testResponse(r, http.StatusCreated, tc.create)
+				case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12" && r.Method == http.MethodGet:
+					switch tc.read {
+					case "error":
+						return testResponse(r, http.StatusBadGateway, `{"message":"READ_SENTINEL"}`)
+					case "closed":
+						return testResponse(r, http.StatusOK, testIssueJSON(change.Title, change.Body, "closed", labels))
+					case "unexpected":
+						return testResponse(r, http.StatusOK, testIssueJSON(change.Title, change.Body, "STATE_SENTINEL", labels))
+					case "mismatch":
+						return testResponse(r, http.StatusOK, testIssueJSON("different title", change.Body, "open", labels))
+					default:
+						return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+					}
+				case strings.HasSuffix(r.URL.Path, "/comments") && r.Method == http.MethodGet:
+					return testResponse(r, http.StatusOK, `[]`)
+				case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/comments"):
+					t.Errorf("comment posted after an unverified create: %s", r.URL.Path)
+					return testResponse(r, http.StatusCreated, `{}`)
+				default:
+					return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+				}
+			})
+			api := testWatcherClient(client)
+			_, err := api.createIssue(context.Background(), change, nil)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("createIssue error = %v, want %q", err, tc.wantErr)
+			}
+			if creates != 1 {
+				t.Fatalf("issue creates = %d, want 1", creates)
+			}
+			if strings.Contains(safeDiagnosticError(err), "SENTINEL") {
+				t.Fatalf("diagnostic exposed API response details: %q", safeDiagnosticError(err))
+			}
+		})
+	}
+}
+
+func TestApplyChangeRejectsReadbackIncidentWithDifferentNumber(t *testing.T) {
+	t.Parallel()
+
+	change := testCreateChange(t)
+	labels := []string{watcher.ManagedLabel, watcher.FailingLabel}
+	creates, commentWrites, lists := 0, 0, 0
+	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		switch {
+		case r.URL.Path == "/repos/orang-gaboets/octostate/labels" && r.Method == http.MethodGet:
+			return testResponse(r, http.StatusOK, `[{"name":"actions-watcher"},{"name":"workflow: failing"},{"name":"workflow: recovered"}]`)
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues" && r.Method == http.MethodGet:
+			lists++
+			if lists == 1 {
+				return testResponse(r, http.StatusOK, `[]`)
+			}
+			return testResponse(r, http.StatusOK, `[`+testIssueJSONNumber(13, change.Title, change.Body, "open", labels)+`]`)
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues" && r.Method == http.MethodPost:
+			creates++
+			return testResponse(r, http.StatusCreated, testIssueJSON(change.Title, change.Body, "open", labels))
+		case strings.HasSuffix(r.URL.Path, "/comments") && r.Method == http.MethodGet:
+			return testResponse(r, http.StatusOK, `[]`)
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/comments"):
+			commentWrites++
+			return testResponse(r, http.StatusCreated, `{"id":1}`)
+		default:
+			return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+		}
+	})
+	api := testWatcherClient(client)
+	if _, err := api.applyChange(context.Background(), change, nil); err == nil || !strings.Contains(err.Error(), "created issue #12 does not match readback incident #13") {
+		t.Fatalf("applyChange error = %v", err)
+	}
+	if creates != 1 || commentWrites != 0 {
+		t.Fatalf("contradictory readback created=%d comments=%d", creates, commentWrites)
+	}
+}
+
+func TestCreateIssueRejectsDirectReadbackWithDifferentNumber(t *testing.T) {
+	t.Parallel()
+
+	change := testCreateChange(t)
+	labels := []string{watcher.ManagedLabel, watcher.FailingLabel}
+	creates := 0
+	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		switch {
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues" && r.Method == http.MethodGet:
+			return testResponse(r, http.StatusOK, `[]`)
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues" && r.Method == http.MethodPost:
+			creates++
+			return testResponse(r, http.StatusCreated, testIssueJSON(change.Title, change.Body, "open", labels))
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12" && r.Method == http.MethodGet:
+			return testResponse(r, http.StatusOK, testIssueJSONNumber(13, change.Title, change.Body, "open", labels))
+		case strings.HasSuffix(r.URL.Path, "/comments") && r.Method == http.MethodGet:
+			return testResponse(r, http.StatusOK, `[]`)
+		default:
+			return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+		}
+	})
+	api := testWatcherClient(client)
+	if _, err := api.createIssue(context.Background(), change, nil); err == nil || !strings.Contains(err.Error(), "issue #12 readback returned a different issue") {
+		t.Fatalf("createIssue error = %v", err)
+	}
+	if creates != 1 {
+		t.Fatalf("issue creates = %d, want 1", creates)
+	}
+}
+
+func TestApplyChangeDeduplicatesLaggingCommittedFailureComment(t *testing.T) {
+	t.Parallel()
+
+	change := testCreateChange(t)
+	labels := []string{watcher.ManagedLabel, watcher.FailingLabel}
+	var comments []map[string]any
+	creates, commentWrites, lists := 0, 0, 0
+	commentsVisible := false
+	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		switch {
+		case r.URL.Path == "/repos/orang-gaboets/octostate/labels" && r.Method == http.MethodGet:
+			return testResponse(r, http.StatusOK, `[{"name":"actions-watcher"},{"name":"workflow: failing"},{"name":"workflow: recovered"}]`)
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues" && r.Method == http.MethodGet:
+			lists++
+			if lists == 1 {
+				return testResponse(r, http.StatusOK, `[]`)
+			}
+			return testResponse(r, http.StatusOK, `[`+testIssueJSON(change.Title, change.Body, "open", labels)+`]`)
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues" && r.Method == http.MethodPost:
+			creates++
+			return testResponse(r, http.StatusCreated, testIssueJSON(change.Title, change.Body, "open", labels))
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12" && r.Method == http.MethodGet:
+			return testResponse(r, http.StatusOK, testIssueJSON(change.Title, change.Body, "open", labels))
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12/comments" && r.Method == http.MethodGet:
+			if !commentsVisible {
+				return testResponse(r, http.StatusOK, `[]`)
+			}
+			encoded, _ := json.Marshal(comments)
+			return testResponse(r, http.StatusOK, string(encoded))
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues/12/comments" && r.Method == http.MethodPost:
+			commentWrites++
+			var request struct {
+				Body string `json:"body"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Fatalf("decode comment request: %v", err)
+			}
+			comments = append(comments, map[string]any{"id": 1, "body": request.Body, "user": map[string]string{"login": expectedAppSlug + "[bot]"}})
+			return testResponse(r, http.StatusCreated, `{"id":1}`)
+		default:
+			return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+		}
+	})
+	api := testWatcherClient(client)
+	if _, err := api.applyChange(context.Background(), change, nil); err == nil || !strings.Contains(err.Error(), "created watcher comment did not appear in readback") {
+		t.Fatalf("applyChange error = %v", err)
+	}
+	if creates != 1 || commentWrites != 1 || len(comments) != 1 {
+		t.Fatalf("lagging committed comment created=%d comments=%d stored=%d", creates, commentWrites, len(comments))
+	}
+	stored, _ := comments[0]["body"].(string)
+	if stored != change.Comments[0].Body || !strings.Contains(stored, change.Comments[0].Marker) {
+		t.Fatalf("stored comment = %q", stored)
+	}
+
+	commentsVisible = true
+	repair := change
+	repair.Action = watcher.ActionUpdate
+	repair.IssueNumber = 12
+	repair.AddLabels = nil
+	initial := []watcher.IssueSnapshot{{
+		Number: 12, State: "open", AuthorLogin: expectedAppSlug + "[bot]", Title: change.Title, Body: change.Body, Labels: labels,
+		Comments: []watcher.CommentSnapshot{{ID: 1, AuthorLogin: expectedAppSlug + "[bot]", Body: stored}},
+	}}
+	if _, err := api.applyChange(context.Background(), repair, initial); err != nil {
+		t.Fatal(err)
+	}
+	if creates != 1 || commentWrites != 1 || len(comments) != 1 {
+		t.Fatalf("later reconciliation created=%d comments=%d stored=%d", creates, commentWrites, len(comments))
+	}
+}
+
+func TestCreateIssueListLagRejectsUnexpectedExtraIncidents(t *testing.T) {
+	t.Parallel()
+
+	change := testCreateChange(t)
+	labels := []string{watcher.ManagedLabel, watcher.FailingLabel}
+	creates, lists := 0, 0
+	client := testGitHubClient(t, func(r *http.Request) *http.Response {
+		switch {
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues" && r.Method == http.MethodGet:
+			lists++
+			if lists == 1 {
+				return testResponse(r, http.StatusOK, `[]`)
+			}
+			return testResponse(r, http.StatusOK, `[`+testIssueJSON(change.Title, change.Body, "open", labels)+`,`+testIssueJSONNumber(13, change.Title, change.Body, "open", labels)+`]`)
+		case r.URL.Path == "/repos/orang-gaboets/octostate/issues" && r.Method == http.MethodPost:
+			creates++
+			return testResponse(r, http.StatusCreated, testIssueJSON(change.Title, change.Body, "open", labels))
+		case strings.HasSuffix(r.URL.Path, "/comments") && r.Method == http.MethodGet:
+			return testResponse(r, http.StatusOK, `[]`)
+		default:
+			return testResponse(r, http.StatusNotFound, `{"message":"not found"}`)
+		}
+	})
+	api := testWatcherClient(client)
+	if _, err := api.createIssue(context.Background(), change, nil); err == nil || !strings.Contains(err.Error(), "found 2 incidents; expected 1") {
+		t.Fatalf("createIssue error = %v", err)
+	}
+	if creates != 1 {
+		t.Fatalf("issue creates = %d, want 1", creates)
+	}
+}
+
+func testWatcherClient(client *gh.Client) *watcherClient {
+	return &watcherClient{
+		client: client, repo: watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"},
+		appLogin: expectedAppSlug + "[bot]",
+	}
+}
+
+func testCreateChange(t *testing.T) watcher.IssueChange {
+	t.Helper()
+	started := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	attempt := watcher.RunAttempt{
+		WorkflowID: 7, WorkflowName: "CI", RunID: 51, RunNumber: 10, Attempt: 1,
+		Event: "push", HeadBranch: "main", Conclusion: "failure", HeadSHA: strings.Repeat("a", 40),
+		HTMLURL:   "https://github.com/orang-gaboets/octostate/actions/runs/51/attempts/1",
+		StartedAt: started, CompletedAt: started.Add(time.Minute), FailedJobs: []string{"test"}, JobDataAvailable: true,
+	}
+	change, err := watcher.ReconcileEvent(watcher.RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}, expectedAppSlug+"[bot]", attempt, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if change.Action != watcher.ActionCreate || len(change.Comments) != 1 {
+		t.Fatalf("create plan = %#v", change)
+	}
+	return change
+}
+
+func testIssueJSONNumber(number int, title, body, state string, labels []string) string {
+	encoded := testIssueJSON(title, body, state, labels)
+	return strings.Replace(encoded, `"number":12`, fmt.Sprintf(`"number":%d`, number), 1)
+}
+
 func TestSameLabelsIgnoresOrderAndPreservesDuplicates(t *testing.T) {
 	t.Parallel()
 

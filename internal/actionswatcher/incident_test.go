@@ -68,6 +68,153 @@ func TestReconcileEventRetriesMissingFirstFailureEvidence(t *testing.T) {
 	}
 }
 
+func TestReconcileEventFirstFailureIncludesEvidenceComment(t *testing.T) {
+	repo := RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}
+	failure := testAttempt(51, "failure", "2026-11-28T10:00:00Z")
+
+	change, err := ReconcileEvent(repo, "watcher[bot]", failure, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if change.Action != ActionCreate || len(change.Comments) != 1 {
+		t.Fatalf("first failure change = %#v", change)
+	}
+	assertFailureEvidence(t, change.Comments[0], failure, "`test`")
+
+	unavailable := failure
+	unavailable.RunID = 52
+	unavailable.RunNumber = 52
+	unavailable.HTMLURL = "https://github.com/orang-gaboets/octostate/actions/runs/52/attempts/1"
+	unavailable.JobDataAvailable = false
+	unavailable.FailedJobs = nil
+	change, err = ReconcileEvent(repo, "watcher[bot]", unavailable, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if change.Action != ActionCreate || len(change.Comments) != 1 {
+		t.Fatalf("unavailable-job change = %#v", change)
+	}
+	assertFailureEvidence(t, change.Comments[0], unavailable, "unavailable")
+}
+
+func TestReconcileEventRepairsMissingFirstFailureOnSameAttempt(t *testing.T) {
+	repo := RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}
+	first := testAttempt(51, "failure", "2026-11-28T10:00:00Z")
+	state := IncidentState{WorkflowID: 7, WorkflowName: "CI", Status: StatusFailing, FirstFailure: first, Latest: first, LatestFailure: first}
+	body, err := RenderBodyChecked(repo, state, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := IssueSnapshot{
+		Number: 12, State: "open", AuthorLogin: "watcher[bot]", Title: incidentTitle("CI"), Body: body,
+		Labels: []string{ManagedLabel, FailingLabel},
+	}
+	replay := first
+	replay.JobDataAvailable = false
+	replay.FailedJobs = nil
+
+	change, err := ReconcileEvent(repo, "watcher[bot]", replay, []IssueSnapshot{issue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if change.Action != ActionUpdate || len(change.Comments) != 1 || change.Body != issue.Body {
+		t.Fatalf("same-attempt repair = %#v", change)
+	}
+	assertFailureEvidence(t, change.Comments[0], first, "`test`")
+}
+
+func TestReconcileEventRecoveryWithInitialFailureComment(t *testing.T) {
+	repo := RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}
+	first := testAttempt(51, "failure", "2026-11-28T10:00:00Z")
+	state := IncidentState{WorkflowID: 7, WorkflowName: "CI", Status: StatusFailing, FirstFailure: first, Latest: first, LatestFailure: first}
+	body, err := RenderBodyChecked(repo, state, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovery := testAttempt(52, "success", "2026-11-28T11:00:00Z")
+	withComment := IssueSnapshot{
+		Number: 12, State: "open", AuthorLogin: "watcher[bot]", Title: incidentTitle("CI"), Body: body,
+		Labels:   []string{ManagedLabel, FailingLabel},
+		Comments: []CommentSnapshot{{ID: 1, AuthorLogin: "watcher[bot]", Body: failureComment(first).Body}},
+	}
+	withoutComment := withComment
+	withoutComment.Comments = nil
+
+	present, err := ReconcileEvent(repo, "watcher[bot]", recovery, []IssueSnapshot{withComment})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if present.Action != ActionUpdate || present.Status != StatusRecovered || len(present.Comments) != 1 || !strings.Contains(present.Comments[0].Marker, recoveryPrefix) {
+		t.Fatalf("recovery with initial comment = %#v", present)
+	}
+	if strings.Contains(present.Comments[0].Marker, failurePrefix) {
+		t.Fatalf("recovery duplicated the initial failure comment: %#v", present.Comments)
+	}
+
+	missing, err := ReconcileEvent(repo, "watcher[bot]", recovery, []IssueSnapshot{withoutComment})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if missing.Action != ActionUpdate || missing.Status != StatusRecovered || len(missing.Comments) != 2 {
+		t.Fatalf("recovery with missing initial comment = %#v", missing)
+	}
+	if missing.Comments[0].Marker != failureMarker(first) || !strings.Contains(missing.Comments[1].Marker, recoveryPrefix) {
+		t.Fatalf("recovery comment order = %#v", missing.Comments)
+	}
+	assertFailureEvidence(t, missing.Comments[0], first, "`test`")
+}
+
+func TestReconcileEventDistinctAttemptAndRepeatDoNotDuplicateEvidence(t *testing.T) {
+	repo := RepositoryIdentity{ID: 42, Owner: "orang-gaboets", Name: "octostate"}
+	first := testAttempt(51, "failure", "2026-11-28T10:00:00Z")
+	state := IncidentState{WorkflowID: 7, WorkflowName: "CI", Status: StatusFailing, FirstFailure: first, Latest: first, LatestFailure: first}
+	body, err := RenderBodyChecked(repo, state, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := IssueSnapshot{
+		Number: 12, State: "open", AuthorLogin: "watcher[bot]", Title: incidentTitle("CI"), Body: body,
+		Labels: []string{ManagedLabel, FailingLabel},
+	}
+	second := testAttempt(52, "failure", "2026-11-28T11:00:00Z")
+
+	change, err := ReconcileEvent(repo, "watcher[bot]", second, []IssueSnapshot{issue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if change.Action != ActionUpdate || len(change.Comments) != 2 {
+		t.Fatalf("distinct failure with missing initial comment = %#v", change)
+	}
+	if change.Comments[0].Marker != failureMarker(first) || change.Comments[1].Marker != failureMarker(second) {
+		t.Fatalf("distinct failure comments = %#v", change.Comments)
+	}
+
+	issue.Comments = []CommentSnapshot{
+		{ID: 1, AuthorLogin: "watcher[bot]", Body: change.Comments[0].Body},
+		{ID: 2, AuthorLogin: "watcher[bot]", Body: change.Comments[1].Body},
+	}
+	issue.Body = change.Body
+	repeated, err := ReconcileEvent(repo, "watcher[bot]", second, []IssueSnapshot{issue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repeated.Action != ActionNoop || len(repeated.Comments) != 0 {
+		t.Fatalf("repeated distinct failure produced a change: %#v", repeated)
+	}
+}
+
+func assertFailureEvidence(t *testing.T, comment ManagedComment, attempt RunAttempt, jobs string) {
+	t.Helper()
+	if comment.Marker != failureMarker(attempt) || comment.Body == "" || !strings.Contains(comment.Body, comment.Marker) {
+		t.Fatalf("failure marker = %q body = %q", comment.Marker, comment.Body)
+	}
+	for _, want := range []string{renderRunLink(attempt), formatTime(attempt.StartedAt), "`" + attempt.HeadSHA + "`", jobs} {
+		if !strings.Contains(comment.Body, want) {
+			t.Errorf("failure comment missing %q\n%s", want, comment.Body)
+		}
+	}
+}
+
 func TestMonitoredWorkflowAllowlist(t *testing.T) {
 	t.Parallel()
 
