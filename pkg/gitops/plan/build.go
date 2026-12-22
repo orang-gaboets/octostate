@@ -8,8 +8,10 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	githubpkg "github.com/orang-gaboets/octostate/pkg/github"
+	ghlogging "github.com/orang-gaboets/octostate/pkg/github/logging"
 	ghusers "github.com/orang-gaboets/octostate/pkg/github/users"
 	"github.com/orang-gaboets/octostate/pkg/gitops/config"
+	"github.com/orang-gaboets/octostate/pkg/gitops/internal/teamcreation"
 	"github.com/orang-gaboets/octostate/pkg/gitops/state"
 )
 
@@ -72,6 +74,7 @@ func Build(ctx context.Context, opt Options) (*Report, error) {
 		actual:         &actual,
 		userService:    opt.UserService,
 		userLoginsByID: map[int64]string{},
+		blockedTeams:   teamcreation.Blocked(desired.Teams, actual.Teams),
 	}
 
 	report := &Report{
@@ -85,6 +88,8 @@ func Build(ctx context.Context, opt Options) (*Report, error) {
 	}
 	report.Actions = append(report.Actions, actions...)
 	report.Normalize()
+	ghlogging.Debugf(ctx, "plan built for %s: actions=%d executable=%d unresolved_memberships=%d",
+		ghlogging.SafeField(report.Organization), report.Summary.Actions, report.Summary.ExecutableActions, report.Summary.UnresolvedMemberships)
 	return report, nil
 }
 
@@ -103,6 +108,7 @@ type planner struct {
 	actual         *state.OrganizationState
 	userService    ghusers.Service
 	userLoginsByID map[int64]string
+	blockedTeams   map[string]string
 }
 
 const planPhaseConcurrency = 6

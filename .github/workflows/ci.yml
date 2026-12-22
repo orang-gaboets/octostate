@@ -27,7 +27,7 @@ jobs:
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          version: v2.12.2
+          version: v2.15.0
           args: --timeout=5m
 
   actionlint:
@@ -52,6 +52,12 @@ jobs:
 
       - name: Test workflow Action pin checker
         run: ruby .github/scripts/check-action-pins.test.rb
+
+      - name: Check Actions Watcher routing
+        run: ruby .github/scripts/check-actions-watcher-routing.rb
+
+      - name: Test Actions Watcher routing checker
+        run: ruby .github/scripts/check-actions-watcher-routing.test.rb
 
       - name: Test Release Please Git authentication workflow
         run: ruby .github/scripts/release-please-auth.test.rb
@@ -195,6 +201,9 @@ jobs:
       - name: Test Go toolchain remediation workflow routing
         run: ruby .github/scripts/check-go-toolchain-remediation-routing.rb
 
+      - name: Test Go toolchain remediation routing mutations
+        run: ruby .github/scripts/check-go-toolchain-remediation-routing.test.rb
+
       - name: Test trusted-main verification
         run: bash .github/scripts/verify-trusted-main.test.sh
 
@@ -206,6 +215,37 @@ jobs:
 
       - name: Test release auto-merge check filter
         run: bash .github/scripts/release-relevant-checks.test.sh
+
+      - name: Prepare Go remediation candidate fixture
+        run: |
+          mkdir -p "$RUNNER_TEMP/go-remediation-fixture"
+          printf 'module example.com/remediation-fixture\n\ngo 1.26.11\n\ntoolchain go1.26.12\n' > "$RUNNER_TEMP/go-remediation-fixture/go.mod"
+
+      - name: Set up Go remediation fixture baseline
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        env:
+          GOTOOLCHAIN: local
+        with:
+          go-version-file: ${{ runner.temp }}/go-remediation-fixture/go.mod
+          cache: false
+
+      - name: Verify Go remediation fixture baseline
+        working-directory: ${{ runner.temp }}/go-remediation-fixture
+        run: test "$(go env GOVERSION)" = go1.26.11
+
+      - name: Set up Go remediation candidate fixture
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        env:
+          GOTOOLCHAIN: local
+        with:
+          go-version: go1.26.12
+          cache: false
+
+      - name: Verify Go remediation candidate fixture
+        working-directory: ${{ runner.temp }}/go-remediation-fixture
+        run: |
+          test "$(go env GOTOOLCHAIN)" = local
+          test "$(go env GOVERSION)" = go1.26.12
 
   api-compatibility:
     name: Go API compatibility (advisory)
@@ -289,6 +329,11 @@ jobs:
 
       - name: Test
         run: go test ./... -cover -coverprofile=coverage.out
+
+      - name: Build and smoke-test CLI
+        run: |
+          go build -o "$RUNNER_TEMP/octostate" ./cmd/octostate
+          "$RUNNER_TEMP/octostate" --help
 
   gitops-race:
     name: GitOps race detector

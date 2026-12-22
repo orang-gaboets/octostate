@@ -11,7 +11,7 @@ For the canonical field-by-field schema, see
 [Config schema](../gitops/config-schema.md).
 
 Authentication rules:
-- `octostate config validate` is fully offline and does not require GitHub auth.
+- `octostate config validate` and `octostate config export` are fully offline and do not require GitHub auth.
 - The other `config` commands require exactly one auth method:
   - `OCTOSTATE_GITHUB_TOKEN` (preferred for PAT authentication)
   - `--token` (supported for compatibility)
@@ -56,6 +56,7 @@ Use these commands at different points in the GitOps workflow:
 | Command | Live GitHub access | Mutates GitHub | Primary use |
 | --- | --- | --- | --- |
 | `octostate config validate` | No | No | Validate `organization.yaml` before any live calls |
+| `octostate config export` | No | No | Emit the normalized desired state as JSON for caller-owned policy checks |
 | `octostate config sync-from-live` | Yes | No | Bootstrap, adopt, or materialize desired state from live GitHub; `--write` can save `organization.yaml` locally |
 | `octostate config plan` | Yes | No | Build the live reconciliation preview for review |
 | `octostate config apply --dry-run` | Yes | No | Show the executable/skipped apply view without preflight probes or writes |
@@ -121,6 +122,57 @@ teams:
       - name: octostate
         permission: push
 ```
+
+## `octostate config export`
+
+Write the validated, normalized desired state as deterministic JSON on stdout,
+for policy tools that need to evaluate exactly what Octostate will reconcile.
+Octostate trims string values before validating, so a rule over raw YAML can
+disagree with the effective config: `visibility: " public "` is applied as
+`public`.
+
+```bash
+octostate config export --config-dir ./config --format json > desired.json
+```
+
+Behavior:
+- Loads and validates the directory exactly like `config validate`. If loading
+  or validation fails, it writes the same validation report to stderr, writes
+  nothing to stdout, and exits with the same code (`1` for a load error, `2`
+  for an invalid config)
+- Offline: it reads no GitHub credentials, makes no network requests, and
+  writes no files
+- `--format` defaults to `json`, the only supported format
+
+Output contract (`format_version: 1`):
+
+```json
+{
+  "format_version": 1,
+  "desired_config_identity": "octostate-config-v1:sha256:<64 lowercase hex>",
+  "config": { "organization": "orang-gaboets", "members": [] }
+}
+```
+
+- `desired_config_identity` equals the value `config plan` reports for the
+  same directory, so a policy result can be bound to the identity later passed
+  to `config apply --expected-config-identity`
+- `config` is a direct translation of the canonical encoding that identity
+  hashes. Field names match `organization.yaml`, and key order, list order and
+  field presence follow that encoding. The output is byte-identical for
+  configs that differ only in formatting, comments, key order or surrounding
+  whitespace in values; reordering a list changes both the output and the
+  identity
+- An omitted optional repository field (`description`, `homepage`,
+  `allow_forking`, `archived`, `is_template`) or invite identity field
+  (`username`, `email`, `user_id`) is absent; an explicit `is_template: null`
+  is JSON `null`
+- A repository `owner` that equals the organization is omitted, as in the
+  canonical encoding
+- An omitted team `privacy` is exported as `""`, which leaves privacy unmanaged
+  on existing teams and blocks creating the team
+- Additive fields may appear within a format version; a removal or a change of
+  meaning increments `format_version`
 
 ## `octostate config sync-from-live`
 
@@ -423,6 +475,98 @@ Live apply output fields:
 - `data.executed_actions`
 - `data.skipped_actions`
 - `data.unresolved_team_memberships`
+- `data.membership_states` (omitted when empty)
+
+`data.membership_states` lists, in plan order, the membership `state` GitHub
+returned from each executed organization or team membership write. Each entry
+has `plan_index`, `resource_type`, `resource_id` (formatted like an execution
+report `resource_id`) and `state`, which is `active` or `pending`. A write
+whose response carries no recognized state has no entry. Apply makes no extra
+requests to get this state.
+
+A `pending` membership is a successful write that has not converged: the user
+has not accepted the invitation yet. Apply still succeeds and the exit status
+is unchanged.
+
+When live execution stops after the apply result has been initialized, the
+command writes a `status: "failure"` JSON envelope to stdout and exits with
+code `1`. Its data contains only `desired_config_identity`, `organization`,
+`plan_summary`, and `execution_report`; it omits action messages, field
+values, unresolved member identities, and raw GitHub error details. Each
+execution report action outcome includes a safely formatted `resource_id`
+only when it matches an identifier derived from the validated desired config
+or the actual state supplied to that invocation, for the same resource type.
+The JSON `resource_id` field is always present and is an empty string when no
+matching ID is available or the resource type or operation is unknown. Any
+`email:`-prefixed ID is shown as `email:<redacted>`, even for an unknown type or
+operation; control characters are escaped. Other recognized IDs, including
+usernames and numeric invitation user IDs, remain visible to correlate partial
+execution with the current plan.
+
+An execution report action outcome also has `observed_state` (`active` or
+`pending`) when its membership write completed and GitHub returned that state.
+The field is omitted otherwise, including for the failed action.
+
+`execution_report.failure_cause` contains one stable, safe category:
+`unauthorized`, `forbidden`, `not_found`, `validation_failed`,
+`rate_limited`, `canceled`, `deadline_exceeded`, `network`, or `other`.
+When multiple typed causes are joined, classification precedence is canceled,
+deadline exceeded, rate limited, unauthorized, forbidden, not found,
+validation failed, network, then other. Rate limits take precedence over
+forbidden because GitHub reports rate limits with HTTP 403. This category does
+not change action outcome statuses. `deadline_exceeded` also covers the GitHub
+HTTP client's per-request timeout (30 seconds by default), even when the caller
+did not set a context deadline. An error from an entered mutation remains
+uncertain, including for HTTP 4xx responses: the action is `outcome_unknown`
+when no earlier mutation was confirmed, or `partially_completed` when an
+earlier mutation succeeded.
+
+The stderr diagnostic identifies the failed action using its zero-based plan
+index, operation, resource type, safely quoted resource ID, and failure cause.
+Batch failures use their `failure_phase` and cause. Neither the failure report
+nor the diagnostic includes raw upstream error text, GitHub response bodies,
+request URLs, or credentials. This redaction guarantee does not cover separate
+`--verbose` GitHub logs.
+
+For example, an action failure can produce
+`apply execution failed at plan index 1 (create organization_member, resource_id="bob"): forbidden`;
+a batch cancellation can produce
+`apply execution failed during invite_username_resolution: canceled`.
+
+`execution_report.failed_action_index` and each action's `plan_index` are
+zero-based indexes into the plan built for that invocation. CLI apply builds a
+fresh plan from current live state, so indexes can shift after state changes;
+they are not stable resource identifiers and cannot reliably correlate with a
+previous check or reviewed plan. Do not use them as a replay or resume cursor.
+When a batch failure cannot be assigned to one action, `failed_action_index`
+is `-1` and `failure_phase` identifies the affected phase; for example,
+`invite_username_resolution` means parent cancellation interrupted username
+lookups before invitation writes began, and
+`team_create_dependency_resolution` means grouped team creates are blocked by
+unresolved parent dependencies.
+Each action outcome contains its resource ID, resource type, operation,
+status, confirmed step labels, and an optional uncertain step label. Statuses
+are:
+
+- `completed`: all writes for the action returned successfully
+- `failed_before_write`: the action failed before a mutation call began
+- `outcome_unknown`: the first mutation call returned an error, so GitHub's
+  result is unknown
+- `partially_completed`: at least one write returned successfully before the
+  action failed; `uncertain_step` is present when a later write returned an
+  error
+- `skipped`: the action was non-executable
+- `not_attempted`: execution stopped before the action was reached
+
+The failure envelope is emitted only for execution errors after the executor
+starts. Configuration, identity, organization, planning, and safety-guard
+failures keep their existing behavior. Successful apply output is unchanged.
+Automation should use the process exit code to determine success, not the
+presence of a JSON result. The Go API may also return a non-nil partial result
+alongside an error; callers must check the error before treating it as success.
+After a failure, collect fresh live state and build a new reconciliation plan;
+do not replay the old plan because a failed write may have reached GitHub even
+when its response was lost.
 
 ### Unfulfillable desired actions versus unsupported drift
 

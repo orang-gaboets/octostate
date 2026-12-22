@@ -13,6 +13,7 @@ func NewConfigCmd() *cobra.Command {
 
 	cmd.AddCommand(
 		ApplyConfigCmd(),
+		ExportConfigCmd(),
 		PlanConfigCmd(),
 		SyncFromLiveConfigCmd(),
 		ValidateConfigCmd(),

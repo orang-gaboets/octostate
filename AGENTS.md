@@ -27,6 +27,12 @@ orchestration around the engine.
   explicitly uses another stdout format.
 - Output should stay deterministic: normalize, sort, and stabilize results
   before printing or writing snapshots.
+- Errors, diagnostics, and logs (including verbose mode and structured
+  failure output) must not expose credentials, authorization headers, raw API
+  response bodies, or unreviewed sensitive values. Treat GitHub-supplied text
+  as untrusted: print reviewed fields through existing safe formatting such as
+  `APIError.Error()`, and add a targeted synthetic non-disclosure test when a
+  change touches these paths.
 - Keep changes within the engine scope here; control-repo policy belongs in the
   control repository and the docs linked above.
 
@@ -42,6 +48,16 @@ baseline validation guide.
   suite from the maintainer guide.
 - Documentation-only changes: verify links, file paths, and documented commands
   against the maintainer guide.
+
+## Issue and Pull-Request Metadata
+
+When creating an issue or pull request, follow
+[Issue and pull-request metadata](CONTRIBUTING.md#issue-and-pull-request-metadata):
+set existing labels, the milestone where it applies, and the issue type and
+priority, then read them back. Report any field you could not set or verify.
+Never create labels. Create a milestone only with maintainer approval.
+Leave automation-owned labels to their automation. Apply `release: ready`
+only as an authorized maintainer.
 
 ## Optional Graphify Workflow
 

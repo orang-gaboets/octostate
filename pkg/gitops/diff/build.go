@@ -8,6 +8,7 @@ import (
 	"github.com/orang-gaboets/octostate/internal/orderedtasks"
 	githubpkg "github.com/orang-gaboets/octostate/pkg/github"
 	"github.com/orang-gaboets/octostate/pkg/gitops/config"
+	"github.com/orang-gaboets/octostate/pkg/gitops/internal/teamcreation"
 	"github.com/orang-gaboets/octostate/pkg/gitops/snapshot"
 	"github.com/orang-gaboets/octostate/pkg/gitops/state"
 )
@@ -92,6 +93,7 @@ func Build(opt Options) (*Report, error) {
 		desired:                         desired,
 		actual:                          actual,
 		resolvedInviteUserIDsByUsername: resolvedInviteUserIDsByUsername,
+		blockedTeams:                    teamcreation.Blocked(desired.Teams, actual.Teams),
 	}
 
 	report := &Report{
@@ -112,6 +114,7 @@ type builder struct {
 	desired                         config.OrganizationConfig
 	actual                          state.OrganizationState
 	resolvedInviteUserIDsByUsername map[string]int64
+	blockedTeams                    map[string]string
 }
 
 const diffPhaseConcurrency = 6
