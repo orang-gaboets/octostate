@@ -29,6 +29,8 @@ documentation.
 
 ## Upgrading Octostate
 
+- [v1.4.0 compatibility notes](maintainers/v1.4.0-compatibility.md) — rewrite
+  unkeyed `apply.Result` literals after the v1.4.0 field additions.
 - [v1.3.0 compatibility notes](maintainers/v1.3.0-compatibility.md) — the Go
   version required for source builds and compatible reusable-workflow pins.
 - [v1.2.0 compatibility notes](maintainers/v1.2.0-compatibility.md) — what users
@@ -46,6 +48,9 @@ documentation.
 - [Design decisions](design-decisions.md) - why the engine is declarative,
   scoped to one organization, incrementally adoptable, deterministic,
   plan-first, and conservative, and the tradeoffs of each choice.
+- [Destructive reconciliation design](gitops/destructive-reconciliation.md) -
+  why omission is report-only, the approaches to safe removal, and their
+  status.
 
 ## Building control-repository automation
 
@@ -55,11 +60,16 @@ documentation.
 ## Developing or maintaining Octostate
 
 - [Development](maintainers/development.md) — local setup, checks, and testing.
+- [Team membership removal offline harness](maintainers/team-membership-removal-harness.md) —
+  Phase 1 local safety simulations and gates before any live work.
 - [Code scanning and Code Quality](maintainers/code-scanning.md) — how
   repository-managed CodeQL security scanning and GitHub-managed Code Quality
   analysis differ, and how to triage a failure in each.
 - [Live integration sandbox](maintainers/live-integration-sandbox.md) — the
   dedicated `octostate-test` sandbox contract, verification, and recovery.
+- [Membership removal sandbox](maintainers/membership-removal-sandbox.md) —
+  the isolated `octostate-integration-sandbox` manifest, allowlist, and
+  runbook for #407.
 - [Releases](maintainers/releases.md) — release automation and maintainer
   procedures.
 - [Release readiness](maintainers/release-readiness.md) — release validation

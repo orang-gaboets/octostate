@@ -9,13 +9,13 @@
    cd octostate
    ```
 
-2. Install Go 1.26.11 or later in the 1.26 series, or Go 1.27.4 or later:
+2. Install Go 1.26.12 or later in the 1.26 series, or Go 1.27.5 or later:
 
    ```bash
    go version
    ```
 
-   The module's `go 1.26.11` directive implies the `go1.26.11` toolchain.
+   The module's `go 1.26.12` directive implies the `go1.26.12` toolchain.
    Go commands automatically select it when toolchain switching is enabled.
 
 3. Install module dependencies:
@@ -101,12 +101,18 @@ that value. The remediation workflow updates only `go.mod` and this file's
 setup section when it proposes a patch-line toolchain bump; it must leave the
 `go` language-version directive unchanged. When no explicit `toolchain`
 directive exists, the helper reads the implicit version from `go` and adds a
-`toolchain` directive for the newer patch.
+`toolchain` directive for the newer patch. The initial pinned `actions/setup-go`
+step exports `GOTOOLCHAIN=local`. With that setting, the pinned action reads
+the `go` directive rather than a newer `toolchain` directive when using
+`go-version-file`. This caused candidate validation to run with the old Go
+version and fail its exact-version guard. Candidate setup therefore passes the
+classified target explicitly via `go-version`; the guard still runs before
+tests, vet, the post-update scan, and verification.
 
 The remediation workflow pins the vulnerability scanner to
 `golang.org/x/vuln/cmd/govulncheck@v1.5.0` for both the initial and
-post-update structured scans. Its write-capable token step uses
-`actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1`
+post-update structured scans. Its write-capable token step uses the pinned
+[`actions/create-github-app-token` action](../../.github/workflows/go-toolchain-remediation.yml)
 with only `contents: write` and `pull-requests: write`. Organization-level
 Actions configuration for the maintenance App stays external to this
 repository. The workflow declares the protected `go-toolchain-remediation`
@@ -290,6 +296,46 @@ wall-clock budget, while Gremlins' timeout applies to each mutation execution.
 Keep manual semantic checks for unknown-origin role mismatches, empty-origin
 normalization, deterministic duplicate selection, and apply's no-write
 rejection.
+
+## Optional local planner fuzzing
+
+`FuzzPlanProperties` in `pkg/gitops/plan/property_test.go` checks planner
+properties against an oracle written from the planning contract:
+
+- P1: executable actions match the oracle.
+- P2: omission never yields an executable delete or remove.
+- P3: unknown-origin memberships are reported as unresolved and never acted
+  on.
+- P4: permuting equivalent input gives an identical report.
+- P5: after the modeled apply, a fresh plan has no executable actions, while
+  unknown-origin memberships stay unresolved. Zero executable actions is not
+  full convergence, and the modeled apply is not evidence of GitHub API
+  behavior.
+
+Plain `go test ./...` and CI run only the checked-in seed corpus. To fuzz
+locally for a bounded time (about 65,000 executions per second on an Apple M3
+Pro with Go 1.26.11):
+
+```bash
+go test ./pkg/gitops/plan -run '^$' -fuzz '^FuzzPlanProperties$' -fuzztime 60s
+```
+
+A failure saves its input under
+`pkg/gitops/plan/testdata/fuzz/FuzzPlanProperties/<name>`. Reproduce it with:
+
+```bash
+go test ./pkg/gitops/plan -run 'FuzzPlanProperties/<name>' -v
+```
+
+Commit that file with the fix so the case joins the seed corpus.
+
+The generator covers one organization with four users, two existing closed
+teams and two existing repositories, and every user is a live member. It
+varies organization roles, direct, inherited and unknown-origin team
+memberships, and team repository permissions. It does not generate team or
+repository creates, invites or team hierarchy.
+`TestPlanPropertyGeneratorCoverage` fails if the generator stops producing
+valid configs or stops reaching executable, unresolved and inherited cases.
 
 ## Optional Graphify
 

@@ -11,6 +11,7 @@ import (
 	ghlogging "github.com/orang-gaboets/octostate/pkg/github/logging"
 	ghusers "github.com/orang-gaboets/octostate/pkg/github/users"
 	"github.com/orang-gaboets/octostate/pkg/gitops/config"
+	"github.com/orang-gaboets/octostate/pkg/gitops/internal/teamcreation"
 	"github.com/orang-gaboets/octostate/pkg/gitops/state"
 )
 
@@ -73,6 +74,7 @@ func Build(ctx context.Context, opt Options) (*Report, error) {
 		actual:         &actual,
 		userService:    opt.UserService,
 		userLoginsByID: map[int64]string{},
+		blockedTeams:   teamcreation.Blocked(desired.Teams, actual.Teams),
 	}
 
 	report := &Report{
@@ -106,6 +108,7 @@ type planner struct {
 	actual         *state.OrganizationState
 	userService    ghusers.Service
 	userLoginsByID map[int64]string
+	blockedTeams   map[string]string
 }
 
 const planPhaseConcurrency = 6

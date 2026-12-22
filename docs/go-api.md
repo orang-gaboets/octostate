@@ -15,10 +15,18 @@ treated as interchangeable:
 | Embed Octostate in another Go program | `go get github.com/orang-gaboets/octostate@v<version>` | Adds or updates the Octostate module dependency |
 | Develop Octostate itself | `git clone https://github.com/orang-gaboets/octostate.git` | Obtains the repository for contributor development |
 
-Starting with v1.3.0, source installation, embedding, and repository development
-require Go 1.26.11 or later in the 1.26 series, or Go 1.27.4 or later. See the
-[v1.3.0 compatibility notes](maintainers/v1.3.0-compatibility.md) for upgrade
-guidance. Prebuilt CLI archives do not require a Go installation.
+The v1.3.0 module declares a minimum of Go 1.26.11; current repository
+revisions declare Go 1.26.12. These module minimums are compatibility
+requirements, not guarantees that the toolchain contains current security
+fixes. For all current source builds, including v1.3.0, use Go 1.26.12 or
+later in the 1.26 series, or Go 1.27.5 or later in the 1.27 series, to address
+the standard-library findings GO-2026-7049, GO-2026-7051, and GO-2026-7052.
+Go 1.27.0 through 1.27.4 meet the current module minimum but remain affected
+by those advisories. The latter two advisories also cover separately versioned
+`golang.org/x/net` packages, which must be updated independently when affected.
+See the [v1.3.0 compatibility notes](maintainers/v1.3.0-compatibility.md) for
+release-specific and current-revision upgrade guidance. Prebuilt CLI archives
+do not require a Go installation.
 
 ### Use Octostate as a CLI
 
@@ -204,12 +212,13 @@ unbound behavior and signatures.
 
 ## Recover from a partial apply
 
-`apply.Execute` and `apply.ExecuteReviewed` keep their existing signatures and
-the exported `apply.Result` shape. When execution fails after the result has
-been initialized, they return the redacted partial result together with an
-`*apply.ExecutionError`. Validation, identity, preflight, and other failures
-before execution starts keep their existing behavior and return no partial
-result.
+`apply.Execute` and `apply.ExecuteReviewed` keep their existing signatures.
+When execution fails after the result has been initialized, they return the
+redacted partial `*apply.Result` together with an `*apply.ExecutionError`.
+Validation, identity, preflight, and other failures before execution starts
+keep their existing behavior and return no partial result. `v1.4.0` adds
+fields to `apply.Result`; see the
+[v1.4.0 compatibility notes](maintainers/v1.4.0-compatibility.md).
 
 Use `errors.As` to read the safe report while preserving the original failure
 for `errors.Is` and `errors.As` checks:
@@ -359,6 +368,52 @@ and summary fields `has_unresolved` and `unresolved_memberships`.
 --fail-on-drift` must treat exit code `2` as either planned action drift or
 unresolved-only membership evidence. See [audit command compatibility notes](cli/audit.md)
 and [config command output](cli/config.md) for the full CLI contract.
+
+### Approved exception: apply.Result fields in v1.4.0
+
+Maintainer review of pull request
+[#422](https://github.com/orang-gaboets/octostate/pull/422) approves one
+narrowly scoped source-incompatible change in `v1.4.0`. Exported `apply.Result`
+gains two fields that `v1.3.0` did not have:
+
+- `UnresolvedTeamMemberships`, added by
+  [#373](https://github.com/orang-gaboets/octostate/pull/373)
+- `MembershipStates`, added for
+  [#418](https://github.com/orang-gaboets/octostate/issues/418)
+
+An unkeyed composite literal supplies values by position. A `v1.3.0` literal
+such as `apply.Result{org, summary, executed, skipped}` fails to compile
+against `v1.4.0` with `too few values in struct literal of type apply.Result`.
+Name the fields instead:
+
+```go
+result := apply.Result{
+	Organization: org,
+	PlanSummary:  summary,
+	Executed:     executed,
+	SkippedDrift: skipped,
+}
+```
+
+A keyed literal that omits the new fields still compiles, and those fields
+keep their zero values. `encoding/json` still decodes a `v1.3.0` apply payload
+into `apply.Result`. `MembershipStates` is omitted from JSON when empty. The
+apply CLI fields are documented in [config command output](cli/config.md).
+
+`apply.ActionOutcome`, including `ObservedState`, belongs to the execution
+report added after `v1.3.0` by
+[#394](https://github.com/orang-gaboets/octostate/pull/394). That type has not
+been released, so `ObservedState` is outside this released-API exception. The
+compatibility policy in this document stays as written above.
+
+This module builds `apply.Result` with field names. `Execute` assigns the
+fields directly, and the config package tests use keyed literals in
+`cmd/octostate/config/apply_test.go` and
+`cmd/octostate/config/require_executable_test.go`. `go test ./...` compiles
+those call sites.
+
+The release note is the
+[v1.4.0 compatibility and migration notes](maintainers/v1.4.0-compatibility.md).
 
 ### Existing importable APIs
 

@@ -21,12 +21,17 @@ func (b builder) planTeams() []Action {
 		desiredTeams[key] = team
 		actualTeam, ok := actualTeams[key]
 		if !ok {
+			message := fmt.Sprintf("create team %s", teamID(team.Slug))
+			diagnostic, blocked := b.blockedTeams[key]
+			if blocked {
+				message = diagnostic
+			}
 			actions = append(actions, Action{
 				ResourceType: ActionResourceTypeTeam,
 				Operation:    ActionOperationCreate,
 				ResourceID:   teamID(team.Slug),
-				Executable:   true,
-				Message:      fmt.Sprintf("create team %s", teamID(team.Slug)),
+				Executable:   !blocked,
+				Message:      message,
 			})
 			continue
 		}
@@ -38,7 +43,8 @@ func (b builder) planTeams() []Action {
 		if actualTeam.Description != team.Description {
 			changes = append(changes, FieldChange{Field: "description", From: actualTeam.Description, To: team.Description})
 		}
-		if actualTeam.Privacy != team.Privacy {
+		// An omitted privacy leaves the existing team's privacy unmanaged.
+		if team.Privacy != "" && actualTeam.Privacy != team.Privacy {
 			changes = append(changes, FieldChange{Field: "privacy", From: actualTeam.Privacy, To: team.Privacy})
 		}
 		if actualTeam.ParentSlug != team.ParentSlug {
@@ -48,12 +54,18 @@ func (b builder) planTeams() []Action {
 			continue
 		}
 
+		message := fmt.Sprintf("update team %s", teamID(team.Slug))
+		diagnostic, blocked := b.blockedTeams[teamKey(team.ParentSlug)]
+		blocked = blocked && actualTeam.ParentSlug != team.ParentSlug
+		if blocked {
+			message = fmt.Sprintf("update team %s is not executable: %s", teamID(team.Slug), diagnostic)
+		}
 		actions = append(actions, Action{
 			ResourceType: ActionResourceTypeTeam,
 			Operation:    ActionOperationUpdate,
 			ResourceID:   teamID(team.Slug),
-			Executable:   true,
-			Message:      fmt.Sprintf("update team %s", teamID(team.Slug)),
+			Executable:   !blocked,
+			Message:      message,
 			Changes:      changes,
 		})
 	}
@@ -112,6 +124,10 @@ func (b builder) planTeamMembers() []Action {
 						teamMemberID(team.Slug, member.Username),
 						organizationMemberID(member.Username),
 					)
+				}
+				if diagnostic, blocked := b.blockedTeams[teamKey(team.Slug)]; blocked {
+					executable = false
+					message = fmt.Sprintf("team membership %s is not executable: %s", teamMemberID(team.Slug, member.Username), diagnostic)
 				}
 				actions = append(actions, Action{
 					ResourceType: ActionResourceTypeTeamMember,
@@ -202,6 +218,10 @@ func (b builder) planTeamRepositoryPermissions() []Action {
 						repositoryID(permission.Owner, permission.Name),
 						diagnostic,
 					)
+				}
+				if diagnostic, blocked := b.blockedTeams[teamKey(team.Slug)]; blocked {
+					executable = false
+					message = fmt.Sprintf("team repository permission %s is not executable: %s", teamRepositoryPermissionID(team.Slug, permission.Owner, permission.Name), diagnostic)
 				}
 				actions = append(actions, Action{
 					ResourceType: ActionResourceTypeTeamRepositoryPermission,

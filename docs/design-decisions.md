@@ -274,7 +274,8 @@ model.
   observations, and executable actions.
 
 **Related.** [Config commands](cli/config.md),
-[config schema](gitops/config-schema.md), [#45](https://github.com/orang-gaboets/octostate/issues/45).
+[config schema](gitops/config-schema.md),
+[destructive reconciliation design](gitops/destructive-reconciliation.md), [#45](https://github.com/orang-gaboets/octostate/issues/45).
 
 ## 8. Separate live collection from offline analysis
 
