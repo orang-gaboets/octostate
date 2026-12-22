@@ -1,0 +1,34 @@
+name: Documentation external links
+
+# Weekly public-link monitor. Not a pull-request check, and not on the
+# Actions Watcher allowlist. See docs/maintainers/documentation-links.md.
+
+on:
+  schedule:
+    # Monday 06:30 UTC. GitHub runs this only on the default branch.
+    - cron: "30 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-external-links
+  cancel-in-progress: false
+
+jobs:
+  external-links:
+    name: Check external documentation links
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check external documentation links
+        timeout-minutes: 9
+        # Persistent 404 and 410 responses fail the job. Inconclusive results
+        # are reported and do not. This is not a pull-request check.
+        run: ruby .github/scripts/check-external-doc-links.rb
