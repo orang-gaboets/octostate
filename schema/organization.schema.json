@@ -31,7 +31,7 @@
      "username": {
       "type": "string",
       "description": "GitHub username.",
-      "pattern": "\\S"
+      "pattern": "^\\s*(?=.{1,39}\\s*$)(?!.*--)[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*\\s*$"
      },
      "role": {
       "description": "Organization role.",
@@ -82,7 +82,7 @@
      "username": {
       "type": "string",
       "description": "Invitee GitHub username.",
-      "pattern": "\\S"
+      "pattern": "^\\s*(?=.{1,39}\\s*$)(?!.*--)[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*\\s*$"
      },
      "email": {
       "type": "string",
@@ -338,7 +338,7 @@
         "username": {
          "type": "string",
          "description": "GitHub username. Must also be a top-level member.",
-         "pattern": "\\S"
+         "pattern": "^\\s*(?=.{1,39}\\s*$)(?!.*--)[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*\\s*$"
         },
         "role": {
          "description": "Team role.",

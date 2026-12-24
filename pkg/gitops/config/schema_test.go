@@ -200,6 +200,26 @@ func TestOrganizationSchemaMatchesEnumMaps(t *testing.T) {
 	}
 }
 
+func TestOrganizationSchemaGitHubUsernamePatterns(t *testing.T) {
+	t.Parallel()
+
+	const wantPattern = `^\s*(?=.{1,39}\s*$)(?!.*--)[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*\s*$`
+	for _, path := range [][]string{
+		{"properties", "members", "items", "properties", "username"},
+		{"properties", "invites", "items", "properties", "username"},
+		{"properties", "teams", "items", "properties", "members", "items", "properties", "username"},
+	} {
+		property, ok := schemaMapAt(loadOrganizationSchema(t), path...)
+		if !ok {
+			t.Errorf("username schema path %q is missing", path)
+			continue
+		}
+		if got := property["pattern"]; got != wantPattern {
+			t.Errorf("username schema pattern at %q = %v, want %q", path, got, wantPattern)
+		}
+	}
+}
+
 func TestOrganizationSchemaLoaderAndValidatorProbes(t *testing.T) {
 	t.Parallel()
 
