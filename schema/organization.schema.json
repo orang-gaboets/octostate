@@ -163,7 +163,64 @@
         "type": "boolean",
         "description": "Copy all branches from the template."
        }
-      }
+      },
+      "allOf": [
+       {
+        "if": {
+         "anyOf": [
+          {
+           "required": [
+            "owner"
+           ],
+           "properties": {
+            "owner": {
+             "description": "Template repository owner.",
+             "pattern": "\\S"
+            }
+           }
+          },
+          {
+           "required": [
+            "name"
+           ],
+           "properties": {
+            "name": {
+             "description": "Template repository name.",
+             "pattern": "\\S"
+            }
+           }
+          },
+          {
+           "required": [
+            "include_all_branches"
+           ],
+           "properties": {
+            "include_all_branches": {
+             "description": "Copy all branches from the template.",
+             "const": true
+            }
+           }
+          }
+         ]
+        },
+        "then": {
+         "required": [
+          "owner",
+          "name"
+         ],
+         "properties": {
+          "owner": {
+           "description": "Template repository owner.",
+           "pattern": "\\S"
+          },
+          "name": {
+           "description": "Template repository name.",
+           "pattern": "\\S"
+          }
+         }
+        }
+       }
+      ]
      },
      "visibility": {
       "description": "Repository visibility.",

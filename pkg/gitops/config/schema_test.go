@@ -358,6 +358,16 @@ teams:
 			wantValid: true,
 		},
 		{
+			name:      "empty template fields are treated as omitted",
+			yaml:      "organization: acme\nrepositories:\n  - name: app\n    visibility: private\n    template:\n      owner: ''\n      name: ''\n",
+			wantValid: true,
+		},
+		{
+			name:      "include all branches requires a template pair",
+			yaml:      "organization: acme\nrepositories:\n  - name: app\n    visibility: private\n    template:\n      include_all_branches: true\n",
+			wantValid: false,
+		},
+		{
 			name:      "repository description null is rejected semantically",
 			yaml:      "organization: acme\nrepositories:\n  - name: app\n    visibility: private\n    description: null\n",
 			wantValid: false,
@@ -398,6 +408,64 @@ teams:
 				t.Errorf("Validate().Valid = %t, want %t", got, input.wantValid)
 			}
 		})
+	}
+}
+
+func TestOrganizationSchemaRequiresCompleteRepositoryTemplate(t *testing.T) {
+	t.Parallel()
+
+	schema := loadOrganizationSchema(t)
+	template, ok := schemaMapAt(schema, "properties", "repositories", "items", "properties", "template")
+	if !ok {
+		t.Fatal("repository template schema is missing")
+	}
+	conditions, ok := template["allOf"].([]any)
+	if !ok || len(conditions) != 1 {
+		t.Fatalf("template conditional schemas = %v, want one allOf entry", template["allOf"])
+	}
+	condition, ok := conditions[0].(map[string]any)
+	if !ok {
+		t.Fatalf("template conditional schema = %T, want object", conditions[0])
+	}
+	ifSchema, ok := schemaMapAt(condition, "if")
+	if !ok {
+		t.Fatal("template conditional schema has no if clause")
+	}
+	thenSchema, ok := schemaMapAt(condition, "then")
+	if !ok {
+		t.Fatal("template conditional schema has no then clause")
+	}
+
+	triggers, ok := ifSchema["anyOf"].([]any)
+	if !ok || len(triggers) != 3 {
+		t.Fatalf("template condition triggers = %v, want owner, name, and include_all_branches", ifSchema["anyOf"])
+	}
+	for index, field := range []string{"owner", "name"} {
+		trigger, ok := triggers[index].(map[string]any)
+		if !ok || !schemaRequires(trigger, nil, field) {
+			t.Errorf("template condition trigger %d does not require %q", index, field)
+			continue
+		}
+		property, ok := schemaMapAt(trigger, "properties", field)
+		if !ok || property["pattern"] != `\S` {
+			t.Errorf("template condition trigger %q does not require a nonblank value", field)
+		}
+	}
+	includeBranches, ok := triggers[2].(map[string]any)
+	if !ok || !schemaRequires(includeBranches, nil, "include_all_branches") {
+		t.Error("include_all_branches trigger is not required")
+	} else if property, ok := schemaMapAt(includeBranches, "properties", "include_all_branches"); !ok || property["const"] != true {
+		t.Error("include_all_branches trigger does not require true")
+	}
+
+	for _, field := range []string{"owner", "name"} {
+		if !schemaRequires(thenSchema, nil, field) {
+			t.Errorf("template then clause does not require %q", field)
+		}
+		property, ok := schemaMapAt(thenSchema, "properties", field)
+		if !ok || property["pattern"] != `\S` {
+			t.Errorf("template then clause does not require a nonblank %q", field)
+		}
 	}
 }
 
