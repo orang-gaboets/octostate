@@ -38,6 +38,90 @@ decoding them into the config model. `config.EncodeYAML` enforces the same byte,
 source-complexity, and node limits on generated YAML before it is returned for
 config proposal or `config sync-from-live` workflows.
 
+## Advisory Editor Schema
+
+The checked-in [`schema/organization.schema.json`](../../schema/organization.schema.json)
+is a draft-07 schema for editor completion, field descriptions, and early
+structural diagnostics on `config/organization.yaml`. It does not change the
+YAML loader or define runtime behavior. Editor diagnostics are hints;
+`octostate config validate --config-dir ./config` remains authoritative before
+planning or applying a config.
+
+The offline Go tests compare schema paths and keys with the config types,
+compare canonical enums, and probe the current loader and validator. They do
+not run a JSON Schema evaluator or prove complete schema and validator parity.
+
+### Remote schema association
+
+The [VS Code YAML extension](https://github.com/redhat-developer/vscode-yaml#associating-schemas)
+supports either a modeline at the top of `config/organization.yaml`:
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/orang-gaboets/octostate/vX.Y.Z/schema/organization.schema.json
+```
+
+or a workspace setting in `.vscode/settings.json`:
+
+```json
+{
+  "yaml.schemas": {
+    "https://raw.githubusercontent.com/orang-gaboets/octostate/vX.Y.Z/schema/organization.schema.json": [
+      "config/organization.yaml"
+    ]
+  }
+}
+```
+
+Replace `vX.Y.Z` with the release tag for the Octostate version used by the
+config. The schema is available only in Octostate versions that contain this
+file. Keep the schema and CLI versions aligned so editor hints describe the
+same config contract. A tag URL is stable only when that release tag is
+immutable; do not assume tag immutability unless the repository's release
+settings establish it.
+
+### Offline use
+
+Copy `schema/organization.schema.json` from the matching Octostate release into
+the config repository, for example as
+`schemas/octostate-organization.schema.json`. A modeline in
+`config/organization.yaml` can use the relative path
+`../schemas/octostate-organization.schema.json`. For a VS Code workspace rooted
+at the config repository, use a local schema association:
+
+```json
+{
+  "yaml.schemas": {
+    "schemas/octostate-organization.schema.json": [
+      "config/organization.yaml"
+    ]
+  }
+}
+```
+
+Refresh the copied schema when upgrading Octostate, using the schema shipped by
+the new matching version.
+
+### What editor checks cannot establish
+
+JSON Schema can describe local structure, but it cannot establish all of the
+relationships checked by `config validate`. Validation still checks duplicate
+member, repository, team, and invite identities; team-member and invite-team
+references; team-parent references and cycles; and other cross-entry rules.
+It also cannot determine whether a team exists on GitHub. In particular,
+omitted team `privacy` is unmanaged for an existing team, but does not make a
+new team creatable. Offline validation accepts omitted privacy because it
+cannot know which case applies.
+
+The loader also applies its YAML-specific single-document and input-size,
+source-complexity, and node-count limits. Those checks are outside JSON Schema.
+YAML scalar conversion can produce differences too: the current loader accepts
+`repositories[].name: 123` by decoding the numeric scalar into a Go string,
+while the schema expects a string and an editor may flag it. In the other
+direction, `teams[].privacy: null` is normalized to an empty value and accepted
+as omitted by `config validate`, while the schema describes privacy as a
+string enum and an editor may flag `null`. Use `config validate` to resolve
+these cases.
+
 ## Members
 
 Each top-level member entry requires:
