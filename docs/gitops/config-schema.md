@@ -112,6 +112,13 @@ omitted team `privacy` is unmanaged for an existing team, but does not make a
 new team creatable. Offline validation accepts omitted privacy because it
 cannot know which case applies.
 
+For invite email addresses, the schema checks that the value is a nonblank
+string but does not reproduce the validator's email parser; for example,
+`not-an-email` can pass the editor schema and still fail `config validate`.
+The repository topic limit is 20 distinct normalized values, not 20 list
+entries. The schema leaves this limit to `config validate` because a simple
+`maxItems: 20` would also reject repeated topics that the validator accepts.
+
 The loader also applies its YAML-specific single-document and input-size,
 source-complexity, and node-count limits. Those checks are outside JSON Schema.
 YAML scalar conversion can produce differences too: the current loader accepts
