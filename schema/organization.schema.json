@@ -270,6 +270,7 @@
        "array",
        "null"
       ],
+      "description": "Direct team memberships. Each username must also be a top-level member.",
       "items": {
        "type": "object",
        "additionalProperties": false,
@@ -279,8 +280,8 @@
        "properties": {
         "username": {
          "type": "string",
-       "description": "GitHub username. Must also be a top-level member.",
-       "pattern": "\\S"
+         "description": "GitHub username. Must also be a top-level member.",
+         "pattern": "\\S"
         },
         "role": {
          "description": "Team role.",
@@ -305,6 +306,7 @@
        "array",
        "null"
       ],
+      "description": "Repository permissions granted to this team.",
       "items": {
        "type": "object",
        "additionalProperties": false,

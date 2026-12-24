@@ -2,8 +2,12 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
 	"testing"
 )
 
@@ -96,4 +100,539 @@ func containsString(values []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestOrganizationSchemaMatchesConfigTypesAndYAMLKeys(t *testing.T) {
+	t.Parallel()
+
+	schema := loadOrganizationSchema(t)
+	mappings := organizationSchemaTypeMappings()
+	knownTypes := make(map[reflect.Type]struct{}, len(mappings))
+	for _, mapping := range mappings {
+		knownTypes[mapping.configType] = struct{}{}
+		if err := compareSchemaTypeProperties(schema, mapping); err != nil {
+			t.Errorf("%s: %v", mapping.name, err)
+		}
+		if parent, ok := schemaMapAt(schema, mapping.path[:len(mapping.path)-1]...); !ok || parent["additionalProperties"] != false {
+			t.Errorf("%s schema object does not reject unknown properties", mapping.name)
+		}
+	}
+
+	for _, mapping := range mappings {
+		if mapping.customKeys != nil {
+			continue
+		}
+		for i := 0; i < mapping.configType.NumField(); i++ {
+			field := mapping.configType.Field(i)
+			if yamlFieldName(field) == "" {
+				continue
+			}
+			fieldType := field.Type
+			for fieldType.Kind() == reflect.Slice || fieldType.Kind() == reflect.Array || fieldType.Kind() == reflect.Pointer {
+				fieldType = fieldType.Elem()
+			}
+			if fieldType.Kind() == reflect.Struct {
+				if _, ok := knownTypes[fieldType]; !ok {
+					t.Errorf("%s.%s contains unmapped nested config type %s", mapping.configType.Name(), field.Name, fieldType)
+				}
+			}
+		}
+	}
+
+	for _, input := range []struct {
+		name string
+		yaml string
+	}{
+		{
+			name: "plain struct",
+			yaml: "organization: acme\nunexpected: true\n",
+		},
+		{
+			name: "custom invite",
+			yaml: "organization: acme\ninvites:\n  - username: octocat\n    unexpected: true\n",
+		},
+		{
+			name: "custom repository",
+			yaml: "organization: acme\nrepositories:\n  - name: app\n    visibility: private\n    unexpected: true\n",
+		},
+		{
+			name: "custom template",
+			yaml: "organization: acme\nrepositories:\n  - name: app\n    visibility: private\n    template:\n      owner: acme\n      name: base\n      unexpected: true\n",
+		},
+	} {
+		t.Run("unknown key rejected in "+input.name, func(t *testing.T) {
+			if _, err := loadOrganizationYAML(t, input.yaml); err == nil {
+				t.Fatal("LoadFile accepted an unknown YAML key")
+			}
+		})
+	}
+}
+
+func TestOrganizationSchemaMatchesEnumMaps(t *testing.T) {
+	t.Parallel()
+
+	schema := loadOrganizationSchema(t)
+	for _, mapping := range []struct {
+		name   string
+		path   []string
+		values map[string]struct{}
+	}{
+		{"member role", []string{"properties", "members", "items", "properties", "role"}, validOrganizationMemberRoles},
+		{"invite role", []string{"properties", "invites", "items", "properties", "role"}, validInviteRoles},
+		{"repository visibility", []string{"properties", "repositories", "items", "properties", "visibility"}, validRepositoryVisibility},
+		{"team privacy", []string{"properties", "teams", "items", "properties", "privacy"}, validTeamPrivacy},
+		{"team member role", []string{"properties", "teams", "items", "properties", "members", "items", "properties", "role"}, validTeamMemberRoles},
+		{"team repository permission", []string{"properties", "teams", "items", "properties", "repositories", "items", "properties", "permission"}, validTeamRepositoryPermissions},
+	} {
+		got, err := schemaCanonicalEnums(schema, mapping.path...)
+		if err != nil {
+			t.Errorf("%s: %v", mapping.name, err)
+			continue
+		}
+		want := make([]string, 0, len(mapping.values))
+		for value := range mapping.values {
+			want = append(want, value)
+		}
+		sort.Strings(want)
+		if !equalStrings(got, want) {
+			t.Errorf("%s enum = %v, want %v", mapping.name, got, want)
+		}
+	}
+}
+
+func TestOrganizationSchemaLoaderAndValidatorProbes(t *testing.T) {
+	t.Parallel()
+
+	schema := loadOrganizationSchema(t)
+	for _, path := range [][]string{
+		{"properties", "members"},
+		{"properties", "invites"},
+		{"properties", "repositories"},
+		{"properties", "repositories", "items", "properties", "topics"},
+		{"properties", "teams"},
+		{"properties", "teams", "items", "properties", "members"},
+		{"properties", "teams", "items", "properties", "repositories"},
+		{"properties", "invites", "items", "properties", "team_slugs"},
+		{"properties", "repositories", "items", "properties", "is_template"},
+	} {
+		if !schemaTypeIncludes(schema, path, "null") {
+			t.Errorf("schema path %q does not preserve accepted null values", path)
+		}
+	}
+	if schemaTypeIncludes(schema, []string{"properties", "repositories", "items", "properties", "description"}, "null") {
+		t.Error("repository description schema allows null even though validation rejects it")
+	}
+
+	for _, required := range []struct {
+		path  []string
+		field string
+	}{
+		{nil, "organization"},
+		{[]string{"properties", "members", "items"}, "username"},
+		{[]string{"properties", "members", "items"}, "role"},
+		{[]string{"properties", "teams", "items", "properties", "members", "items"}, "username"},
+		{[]string{"properties", "repositories", "items"}, "name"},
+		{[]string{"properties", "repositories", "items"}, "visibility"},
+		{[]string{"properties", "teams", "items"}, "slug"},
+		{[]string{"properties", "teams", "items"}, "name"},
+		{[]string{"properties", "teams", "items", "properties", "repositories", "items"}, "name"},
+		{[]string{"properties", "teams", "items", "properties", "repositories", "items"}, "permission"},
+	} {
+		if !schemaRequires(schema, required.path, required.field) {
+			t.Errorf("schema path %q does not require %q", required.path, required.field)
+		}
+	}
+	invite, ok := schemaMapAt(schema, "properties", "invites", "items")
+	if !ok {
+		t.Fatal("invite item schema is missing")
+	}
+	identityBranches, ok := invite["oneOf"].([]any)
+	if !ok || len(identityBranches) != 3 {
+		t.Fatalf("invite identity oneOf = %v, want exactly three identity branches", invite["oneOf"])
+	}
+	for index, identity := range []string{"username", "email", "user_id"} {
+		branch, ok := identityBranches[index].(map[string]any)
+		if !ok {
+			t.Errorf("invite identity branch %d is not an object", index)
+			continue
+		}
+		required, ok := branch["required"].([]any)
+		if !ok || len(required) != 1 || required[0] != identity {
+			t.Errorf("invite identity branch %d requires %v, want only %q", index, branch["required"], identity)
+		}
+	}
+
+	assertSchemaDescriptionsAndNoDefaults(t, schema, nil)
+
+	for _, input := range []struct {
+		name          string
+		yaml          string
+		wantLoadError bool
+		wantValid     bool
+	}{
+		{
+			name:      "minimal config",
+			yaml:      "organization: acme\n",
+			wantValid: true,
+		},
+		{
+			name:      "null collections normalize as empty",
+			yaml:      "organization: acme\nmembers: null\ninvites: null\nrepositories: null\nteams: null\n",
+			wantValid: true,
+		},
+		{
+			name:      "trimmed canonical enum values",
+			yaml:      "organization: acme\nmembers:\n  - username: octocat\n    role: ' member '\nrepositories:\n  - name: app\n    visibility: ' private '\nteams:\n  - slug: platform\n    name: Platform\n    privacy: ' closed '\n",
+			wantValid: true,
+		},
+		{
+			name: "all custom unmarshal keys are accepted",
+			yaml: `organization: acme
+members:
+  - username: alice
+    role: member
+invites:
+  - username: octocat
+    role: direct_member
+    team_slugs: [platform]
+  - email: invitee@example.com
+    role: admin
+  - user_id: 123
+    role: billing_manager
+repositories:
+  - owner: acme
+    name: app
+    template:
+      owner: acme
+      name: base
+      include_all_branches: true
+    visibility: private
+    description: Example repository
+    homepage: https://example.com/app
+    topics: [schema]
+    allow_forking: false
+    archived: false
+    is_template: false
+teams:
+  - slug: platform
+    name: Platform
+    privacy: closed
+    members:
+      - username: alice
+        role: maintainer
+    repositories:
+      - owner: acme
+        name: app
+        permission: push
+`,
+			wantValid: true,
+		},
+		{
+			name:      "optional empty invite role",
+			yaml:      "organization: acme\ninvites:\n  - username: octocat\n    role: ''\n",
+			wantValid: true,
+		},
+		{
+			name:      "privacy null becomes empty and validates",
+			yaml:      "organization: acme\nteams:\n  - slug: platform\n    name: Platform\n    privacy: null\n",
+			wantValid: true,
+		},
+		{
+			name:      "invite identity null is rejected semantically",
+			yaml:      "organization: acme\ninvites:\n  - username: null\n",
+			wantValid: false,
+		},
+		{
+			name:      "multiple invite identities are rejected semantically",
+			yaml:      "organization: acme\ninvites:\n  - username: octocat\n    email: octocat@example.com\n",
+			wantValid: false,
+		},
+		{
+			name:      "template owner and name are conditional",
+			yaml:      "organization: acme\nrepositories:\n  - name: app\n    visibility: private\n    template:\n      name: base\n",
+			wantValid: false,
+		},
+		{
+			name:      "complete template pair is valid",
+			yaml:      "organization: acme\nrepositories:\n  - name: app\n    visibility: private\n    template:\n      owner: acme\n      name: base\n",
+			wantValid: true,
+		},
+		{
+			name:      "repository description null is rejected semantically",
+			yaml:      "organization: acme\nrepositories:\n  - name: app\n    visibility: private\n    description: null\n",
+			wantValid: false,
+		},
+		{
+			name:      "repository is_template null is allowed",
+			yaml:      "organization: acme\nrepositories:\n  - name: app\n    visibility: private\n    is_template: null\n",
+			wantValid: true,
+		},
+		{
+			name:      "numeric YAML scalar decodes into a string field",
+			yaml:      "organization: acme\nrepositories:\n  - name: 123\n    visibility: private\n",
+			wantValid: true,
+		},
+		{
+			name:      "YAML 1.1 yes decodes as a boolean",
+			yaml:      "organization: acme\nrepositories:\n  - name: app\n    visibility: private\n    archived: yes\n",
+			wantValid: true,
+		},
+		{
+			name:          "multiple YAML documents are loader-only rejection",
+			yaml:          "organization: acme\n---\norganization: another\n",
+			wantLoadError: true,
+		},
+	} {
+		t.Run(input.name, func(t *testing.T) {
+			cfg, err := loadOrganizationYAML(t, input.yaml)
+			if input.wantLoadError {
+				if err == nil {
+					t.Fatal("LoadFile accepted a loader-only invalid input")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LoadFile() error = %v", err)
+			}
+			if got := Validate(cfg).Valid; got != input.wantValid {
+				t.Errorf("Validate().Valid = %t, want %t", got, input.wantValid)
+			}
+		})
+	}
+}
+
+func TestOrganizationSchemaDriftCheckDetectsMissingProperty(t *testing.T) {
+	t.Parallel()
+
+	schema := loadOrganizationSchema(t)
+	encoded, err := json.Marshal(schema)
+	if err != nil {
+		t.Fatalf("marshal schema copy: %v", err)
+	}
+	var broken map[string]any
+	if err := json.Unmarshal(encoded, &broken); err != nil {
+		t.Fatalf("parse schema copy: %v", err)
+	}
+	properties, ok := schemaMapAt(broken, "properties", "teams", "items", "properties")
+	if !ok {
+		t.Fatal("team schema properties are missing")
+	}
+	delete(properties, "name")
+
+	var teamMapping organizationSchemaTypeMapping
+	for _, mapping := range organizationSchemaTypeMappings() {
+		if mapping.configType == reflect.TypeOf(TeamSpec{}) {
+			teamMapping = mapping
+			break
+		}
+	}
+	if teamMapping.configType == nil {
+		t.Fatal("TeamSpec schema mapping is missing")
+	}
+	if err := compareSchemaTypeProperties(broken, teamMapping); err == nil || !strings.Contains(err.Error(), "name") {
+		t.Fatalf("drift check error = %v, want missing TeamSpec.name", err)
+	}
+}
+
+type organizationSchemaTypeMapping struct {
+	name       string
+	configType reflect.Type
+	path       []string
+	customKeys []string
+}
+
+func organizationSchemaTypeMappings() []organizationSchemaTypeMapping {
+	return []organizationSchemaTypeMapping{
+		{"OrganizationConfig", reflect.TypeOf(OrganizationConfig{}), []string{"properties"}, nil},
+		{"OrganizationMemberSpec", reflect.TypeOf(OrganizationMemberSpec{}), []string{"properties", "members", "items", "properties"}, nil},
+		{"InviteSpec", reflect.TypeOf(InviteSpec{}), []string{"properties", "invites", "items", "properties"}, []string{"username", "email", "user_id", "role", "team_slugs"}},
+		{"RepositorySpec", reflect.TypeOf(RepositorySpec{}), []string{"properties", "repositories", "items", "properties"}, []string{"owner", "name", "template", "visibility", "description", "homepage", "topics", "allow_forking", "archived", "is_template"}},
+		{"TemplateSpec", reflect.TypeOf(TemplateSpec{}), []string{"properties", "repositories", "items", "properties", "template", "properties"}, []string{"owner", "name", "include_all_branches"}},
+		{"TeamSpec", reflect.TypeOf(TeamSpec{}), []string{"properties", "teams", "items", "properties"}, nil},
+		{"TeamMemberSpec", reflect.TypeOf(TeamMemberSpec{}), []string{"properties", "teams", "items", "properties", "members", "items", "properties"}, nil},
+		{"TeamRepositorySpec", reflect.TypeOf(TeamRepositorySpec{}), []string{"properties", "teams", "items", "properties", "repositories", "items", "properties"}, nil},
+	}
+}
+
+func compareSchemaTypeProperties(schema map[string]any, mapping organizationSchemaTypeMapping) error {
+	properties, ok := schemaMapAt(schema, mapping.path...)
+	if !ok {
+		return fmt.Errorf("schema path %q is missing", mapping.path)
+	}
+
+	want := mapping.customKeys
+	if want == nil {
+		want = make([]string, 0, mapping.configType.NumField())
+		for i := 0; i < mapping.configType.NumField(); i++ {
+			if key := yamlFieldName(mapping.configType.Field(i)); key != "" {
+				want = append(want, key)
+			}
+		}
+	}
+	got := make([]string, 0, len(properties))
+	for key := range properties {
+		got = append(got, key)
+	}
+	sort.Strings(want)
+	sort.Strings(got)
+	if !equalStrings(got, want) {
+		return fmt.Errorf("schema properties = %v, want %v", got, want)
+	}
+	return nil
+}
+
+func yamlFieldName(field reflect.StructField) string {
+	if !field.IsExported() {
+		return ""
+	}
+	name := strings.Split(field.Tag.Get("yaml"), ",")[0]
+	if name == "" || name == "-" {
+		return ""
+	}
+	return name
+}
+
+func schemaCanonicalEnums(schema map[string]any, path ...string) ([]string, error) {
+	property, ok := schemaMapAt(schema, path...)
+	if !ok {
+		return nil, fmt.Errorf("schema path %q is missing", path)
+	}
+	branches, ok := property["anyOf"].([]any)
+	if !ok {
+		return nil, fmt.Errorf("schema path %q does not use anyOf", path)
+	}
+	for _, branch := range branches {
+		branchObject, ok := branch.(map[string]any)
+		if !ok {
+			continue
+		}
+		enum, ok := branchObject["enum"].([]any)
+		if !ok {
+			continue
+		}
+		values := make([]string, 0, len(enum))
+		for _, value := range enum {
+			text, ok := value.(string)
+			if !ok {
+				return nil, fmt.Errorf("schema enum at %q contains non-string value %v", path, value)
+			}
+			values = append(values, text)
+		}
+		sort.Strings(values)
+		return values, nil
+	}
+	return nil, fmt.Errorf("schema path %q has no canonical enum branch", path)
+}
+
+func schemaTypeIncludes(schema map[string]any, path []string, want string) bool {
+	property, ok := schemaMapAt(schema, path...)
+	if !ok {
+		return false
+	}
+	switch value := property["type"].(type) {
+	case string:
+		return value == want
+	case []any:
+		for _, item := range value {
+			if item == want {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func schemaRequires(schema map[string]any, path []string, want string) bool {
+	object, ok := schemaMapAt(schema, path...)
+	if !ok {
+		return false
+	}
+	required, ok := object["required"].([]any)
+	if !ok {
+		return false
+	}
+	for _, item := range required {
+		if item == want {
+			return true
+		}
+	}
+	return false
+}
+
+func schemaMapAt(root any, path ...string) (map[string]any, bool) {
+	var current = root
+	for _, key := range path {
+		object, ok := current.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		current, ok = object[key]
+		if !ok {
+			return nil, false
+		}
+	}
+	object, ok := current.(map[string]any)
+	return object, ok
+}
+
+func equalStrings(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for index := range left {
+		if left[index] != right[index] {
+			return false
+		}
+	}
+	return true
+}
+
+func assertSchemaDescriptionsAndNoDefaults(t *testing.T, value any, path []string) {
+	t.Helper()
+
+	switch node := value.(type) {
+	case map[string]any:
+		if _, exists := node["default"]; exists {
+			t.Errorf("schema path %q declares a default keyword", path)
+		}
+		if rawProperties, exists := node["properties"]; exists {
+			properties, ok := rawProperties.(map[string]any)
+			if !ok {
+				t.Errorf("schema properties at %q are not an object", path)
+				return
+			}
+			for name, rawProperty := range properties {
+				property, ok := rawProperty.(map[string]any)
+				propertyPath := append(append([]string(nil), path...), name)
+				if !ok {
+					t.Errorf("schema property %q is not an object", propertyPath)
+					continue
+				}
+				description, ok := property["description"].(string)
+				if !ok || strings.TrimSpace(description) == "" {
+					t.Errorf("schema property %q has no description", propertyPath)
+				}
+				assertSchemaDescriptionsAndNoDefaults(t, property, propertyPath)
+			}
+		}
+		for _, key := range []string{"items", "anyOf", "oneOf", "allOf", "not", "if", "then", "else"} {
+			if nested, exists := node[key]; exists {
+				assertSchemaDescriptionsAndNoDefaults(t, nested, append(append([]string(nil), path...), key))
+			}
+		}
+	case []any:
+		for index, item := range node {
+			assertSchemaDescriptionsAndNoDefaults(t, item, append(append([]string(nil), path...), fmt.Sprint(index)))
+		}
+	}
+}
+
+func loadOrganizationYAML(t *testing.T, source string) (OrganizationConfig, error) {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "organization.yaml")
+	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+		t.Fatalf("write organization YAML probe: %v", err)
+	}
+	return LoadFile(path)
 }
