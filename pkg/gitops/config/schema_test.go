@@ -522,6 +522,31 @@ func TestOrganizationSchemaDriftCheckDetectsMissingProperty(t *testing.T) {
 	}
 }
 
+func TestOrganizationSchemaDriftCheckDetectsWrongPropertyType(t *testing.T) {
+	t.Parallel()
+
+	schema := loadOrganizationSchema(t)
+	name, ok := schemaMapAt(schema, "properties", "repositories", "items", "properties", "name")
+	if !ok {
+		t.Fatal("repository name schema is missing")
+	}
+	name["type"] = "integer"
+
+	var repositoryMapping organizationSchemaTypeMapping
+	for _, mapping := range organizationSchemaTypeMappings() {
+		if mapping.configType == reflect.TypeOf(RepositorySpec{}) {
+			repositoryMapping = mapping
+			break
+		}
+	}
+	if repositoryMapping.configType == nil {
+		t.Fatal("RepositorySpec schema mapping is missing")
+	}
+	if err := compareSchemaTypeProperties(schema, repositoryMapping); err == nil {
+		t.Fatal("schema drift check accepted an integer repository name")
+	}
+}
+
 type organizationSchemaTypeMapping struct {
 	name       string
 	configType reflect.Type
@@ -566,7 +591,124 @@ func compareSchemaTypeProperties(schema map[string]any, mapping organizationSche
 	if !equalStrings(got, want) {
 		return fmt.Errorf("schema properties = %v, want %v", got, want)
 	}
+
+	for name, rawProperty := range properties {
+		property, ok := rawProperty.(map[string]any)
+		if !ok {
+			return fmt.Errorf("schema property %q is not an object", name)
+		}
+		field, ok := configFieldByYAMLName(mapping.configType, name)
+		if !ok {
+			return fmt.Errorf("config type %s has no YAML field for property %q", mapping.configType, name)
+		}
+		wantTypes, err := configSchemaTypes(field.Type)
+		if err != nil {
+			return fmt.Errorf("%s.%s: %w", mapping.name, field.Name, err)
+		}
+		if mapping.configType == reflect.TypeOf(RepositorySpec{}) && name == "is_template" {
+			wantTypes = append(wantTypes, "null")
+		}
+		gotTypes := schemaTypes(property)
+		sort.Strings(wantTypes)
+		sort.Strings(gotTypes)
+		if !equalStrings(gotTypes, wantTypes) {
+			return fmt.Errorf("%s.%s schema types = %v, want %v", mapping.name, field.Name, gotTypes, wantTypes)
+		}
+	}
 	return nil
+}
+
+func configFieldByYAMLName(configType reflect.Type, name string) (reflect.StructField, bool) {
+	for index := 0; index < configType.NumField(); index++ {
+		field := configType.Field(index)
+		if yamlFieldName(field) == name {
+			return field, true
+		}
+	}
+	return reflect.StructField{}, false
+}
+
+func configSchemaTypes(fieldType reflect.Type) ([]string, error) {
+	switch fieldType.Kind() {
+	case reflect.Pointer:
+		types, err := configSchemaTypes(fieldType.Elem())
+		if err != nil {
+			return nil, err
+		}
+		return append(types, "null"), nil
+	case reflect.String:
+		return []string{"string"}, nil
+	case reflect.Bool:
+		return []string{"boolean"}, nil
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return []string{"integer"}, nil
+	case reflect.Slice, reflect.Array:
+		return []string{"array", "null"}, nil
+	case reflect.Struct:
+		switch fieldType {
+		case reflect.TypeOf(OptionalString{}):
+			return []string{"string"}, nil
+		case reflect.TypeOf(OptionalInt64{}):
+			return []string{"integer"}, nil
+		default:
+			return []string{"object"}, nil
+		}
+	default:
+		return nil, fmt.Errorf("unsupported config field type %s", fieldType)
+	}
+}
+
+func schemaTypes(property map[string]any) []string {
+	types := make([]string, 0, 2)
+	switch value := property["type"].(type) {
+	case string:
+		types = append(types, value)
+	case []any:
+		for _, item := range value {
+			if name, ok := item.(string); ok {
+				types = append(types, name)
+			}
+		}
+	}
+	if enum, ok := property["enum"].([]any); ok {
+		for _, value := range enum {
+			switch value.(type) {
+			case string:
+				types = append(types, "string")
+			case bool:
+				types = append(types, "boolean")
+			case float64:
+				types = append(types, "number")
+			}
+		}
+	}
+	for _, keyword := range []string{"anyOf", "oneOf"} {
+		branches, ok := property[keyword].([]any)
+		if !ok {
+			continue
+		}
+		for _, branch := range branches {
+			if branchObject, ok := branch.(map[string]any); ok {
+				types = append(types, schemaTypes(branchObject)...)
+			}
+		}
+	}
+	return uniqueSortedStrings(types)
+}
+
+func uniqueSortedStrings(values []string) []string {
+	sort.Strings(values)
+	if len(values) < 2 {
+		return values
+	}
+	unique := values[:1]
+	for _, value := range values[1:] {
+		if value != unique[len(unique)-1] {
+			unique = append(unique, value)
+		}
+	}
+	return unique
 }
 
 func yamlFieldName(field reflect.StructField) string {
