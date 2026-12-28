@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -328,6 +329,9 @@ func TestClassifyExecutionFailureCause(t *testing.T) {
 		{name: "deadline exceeded", err: context.DeadlineExceeded, want: ExecutionFailureCauseDeadlineExceeded},
 		{name: "primary rate limit", err: rateLimitErr, want: ExecutionFailureCauseRateLimited},
 		{name: "secondary rate limit", err: abuseRateLimitErr, want: ExecutionFailureCauseRateLimited},
+		{name: "wrapped primary rate limit", err: githubpkg.WrapError(rateLimitErr, "list teams"), want: ExecutionFailureCauseRateLimited},
+		{name: "wrapped secondary rate limit", err: githubpkg.WrapError(abuseRateLimitErr, "list teams"), want: ExecutionFailureCauseRateLimited},
+		{name: "wrapped network error", err: githubpkg.WrapError(networkErr, "list teams"), want: ExecutionFailureCauseNetwork},
 		{name: "unauthorized", err: githubpkg.ErrUnauthorized, want: ExecutionFailureCauseUnauthorized},
 		{name: "forbidden", err: githubpkg.ErrForbidden, want: ExecutionFailureCauseForbidden},
 		{name: "not found", err: githubpkg.ErrNotFound, want: ExecutionFailureCauseNotFound},
@@ -409,6 +413,53 @@ func TestExecutionErrorErrorFormatsSafeActionAndBatchContext(t *testing.T) {
 			}
 			assertSafeText(t, got, "private@example.com", "ghp_secret", "api.github.test", "private response body")
 		})
+	}
+}
+
+func TestExecuteRateLimitedMutationKeepsSafeStructuredReport(t *testing.T) {
+	const marker = "SYNTHETIC_SENSITIVE_VALUE"
+	writeErr := githubpkg.WrapError(&gh.RateLimitError{
+		Response: &http.Response{
+			StatusCode: http.StatusForbidden,
+			Body:       io.NopCloser(strings.NewReader(`{"message":"` + marker + `"}`)),
+			Request: &http.Request{
+				Method: http.MethodPost,
+				URL:    &url.URL{Scheme: "https", Host: "api.github.test", Path: "/orgs/org-a/memberships/member", RawQuery: "access_token=" + marker},
+			},
+		},
+		Message: marker,
+	}, "edit organization membership")
+	orgService := &testOrganizationService{editOrgMembershipFunc: func(context.Context, string, string, *gh.Membership) (*gh.Membership, *gh.Response, error) {
+		return nil, nil, writeErr
+	}}
+	plan := oneMembershipCreatePlan("org-a", "member")
+
+	_, err := Execute(context.Background(), testApplyOptions(
+		config.OrganizationConfig{Organization: "org-a", Members: []config.OrganizationMemberSpec{{Username: "member", Role: "member"}}},
+		&state.OrganizationState{Organization: "org-a"},
+		plan,
+		withOrganizationService(orgService),
+	))
+	report := executionReportFromError(t, err)
+	if report.FailureCause != ExecutionFailureCauseRateLimited {
+		t.Errorf("failure cause = %q, want rate_limited", report.FailureCause)
+	}
+	if got := report.ActionOutcomes[0]; got.Status != ActionOutcomeStatusOutcomeUnknown || got.UncertainStep != "set_membership" {
+		t.Errorf("rate-limited mutation outcome = %#v, want outcome_unknown with uncertain step", got)
+	}
+	wantDiagnostic := `apply execution failed at plan index 0 (create organization_member, resource_id="member"): rate_limited`
+	if err.Error() != wantDiagnostic {
+		t.Errorf("ExecutionError.Error() = %q, want %q", err, wantDiagnostic)
+	}
+	encoded, marshalErr := json.Marshal(report)
+	if marshalErr != nil {
+		t.Fatalf("marshal execution report: %v", marshalErr)
+	}
+	assertSafeText(t, err.Error(), marker, "api.github.test", "access_token")
+	assertSafeText(t, string(encoded), marker, "api.github.test", "access_token", "primary rate limit exceeded")
+	var rateLimitErr *gh.RateLimitError
+	if !errors.As(err, &rateLimitErr) {
+		t.Fatalf("apply error lost typed RateLimitError inspection")
 	}
 }
 
