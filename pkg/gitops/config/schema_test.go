@@ -242,6 +242,10 @@ func TestOrganizationSchemaLoaderAndValidatorProbes(t *testing.T) {
 	if schemaTypeIncludes(schema, []string{"properties", "repositories", "items", "properties", "description"}, "null") {
 		t.Error("repository description schema allows null even though validation rejects it")
 	}
+	teamSlugItem, ok := schemaMapAt(schema, "properties", "invites", "items", "properties", "team_slugs", "items")
+	if !ok || teamSlugItem["pattern"] != `\S` {
+		t.Errorf("invite team slug item pattern = %v, want a nonblank string pattern", teamSlugItem["pattern"])
+	}
 
 	for _, mapping := range organizationSchemaRequiredFieldMappings() {
 		if err := compareSchemaRequiredFields(schema, mapping); err != nil {
@@ -391,6 +395,11 @@ teams:
 		{
 			name:      "multiple invite identities are rejected semantically",
 			yaml:      "organization: acme\ninvites:\n  - username: octocat\n    email: octocat@example.com\n",
+			wantValid: false,
+		},
+		{
+			name:      "whitespace-only invite team slug is rejected semantically",
+			yaml:      "organization: acme\ninvites:\n  - username: octocat\n    team_slugs: [' ']\n",
 			wantValid: false,
 		},
 		{
