@@ -166,11 +166,13 @@ statuses do not skip the host.
 The run budget uses a monotonic clock. The deadline is checked before DNS
 resolution and before each request, retry, and confirmation. DNS, connect
 timeout, read timeout, and backoff are capped by the remaining time. Each
-HTTP request is also limited to the remaining wall-clock time. A trickling
-response cannot extend the request by resetting the read timeout. When that
-deadline expires, the connection is closed and the URL is inconclusive with
-`budget exhausted`. After the deadline, queued URLs are inconclusive and no
-further DNS or HTTP request is made.
+HTTP request is also limited to the remaining wall-clock time. That limit
+covers TCP and TLS connection setup as well as the request and response. A
+trickling response cannot extend the request by resetting the read timeout.
+When the deadline expires during connection setup, the request is not sent.
+When it expires later, the connection is closed. In both cases the URL is
+inconclusive with `budget exhausted`. After the deadline, queued URLs are
+inconclusive and no further DNS or HTTP request is made.
 
 Bounds, per run:
 

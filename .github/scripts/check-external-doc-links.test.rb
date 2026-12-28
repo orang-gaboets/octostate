@@ -566,6 +566,61 @@ class CheckExternalDocLinksTest < Minitest::Test
     server&.close
   end
 
+  def test_deadline_during_connection_setup_prevents_the_request
+    server = TCPServer.new("127.0.0.1", 0)
+    port = server.addr[1]
+    requests = 0
+    mutex = Mutex.new
+    acceptor = Thread.new do
+      loop do
+        client = server.accept
+        mutex.synchronize { requests += 1 }
+        client.close
+      end
+    rescue IOError, Errno::EBADF
+      nil
+    end
+
+    original_connect = Net::HTTP.instance_method(:connect)
+    Net::HTTP.define_method(:connect) do
+      sleep 0.6
+      original_connect.bind_call(self)
+    end
+
+    calls = []
+    clock = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
+    client = lambda do |uri, _ip, remaining|
+      calls << uri.path
+      DocsExternalLinks.http_fetch(
+        URI("http://127.0.0.1:#{port}#{uri.path}"),
+        ipaddr: "127.0.0.1",
+        deadline: clock.call + remaining,
+        clock: clock
+      )
+    end
+    started = clock.call
+    results = DocsExternalLinks.check_all(
+      [link("https://ok.example/slow", line: 1), link("https://ok.example/later", line: 2)],
+      client: client,
+      resolver: ->(_host) { ["1.1.1.1"] },
+      sleeper: ->(_seconds) {},
+      deadline: started + 0.25,
+      clock: clock,
+      concurrency: 1
+    )
+    elapsed = clock.call - started
+
+    assert_equal ["/slow"], calls
+    assert_equal 0, mutex.synchronize { requests }
+    assert_equal "budget exhausted", results.find { |result| result.url.end_with?("/slow") }.detail
+    assert_equal "budget exhausted", results.find { |result| result.url.end_with?("/later") }.detail
+    assert_operator elapsed, :<, 0.55
+  ensure
+    Net::HTTP.define_method(:connect, original_connect) if original_connect
+    acceptor&.kill
+    server&.close
+  end
+
   def test_confirmation_rate_limit_blocks_later_urls_on_the_same_host
     client, calls = scripted(
       "https://limited.example/a" => [{ status: 404 }, { status: 429 }],

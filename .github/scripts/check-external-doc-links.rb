@@ -23,6 +23,7 @@ module DocsExternalLinks
   BODY_LIMIT = 512
   USER_AGENT = "octostate-docs-link-monitor/1.0 (+https://github.com/orang-gaboets/octostate)"
   STOP_READING = Class.new(StandardError)
+  DEADLINE_EXCEEDED = Class.new(StandardError)
   REDIRECT_STATUSES = [301, 302, 303, 307, 308].freeze
   RETRY_STATUSES = [408, 500, 502, 503, 504].freeze
   PERSISTENT_STATUSES = [404, 410].freeze
@@ -147,18 +148,16 @@ module DocsExternalLinks
     watchdog = start_deadline_watchdog(http, deadline, clock)
     begin
       begin
-        http.start do
-          http.request(request) do |response|
-            status = response.code.to_i
-            location = response["location"]
-            location = location.first if location.is_a?(Array)
-            read = 0
-            response.read_body do |chunk|
-              raise STOP_READING if deadline && clock.call >= deadline
+        run_http_request(http, request, deadline, clock) do |response|
+          status = response.code.to_i
+          location = response["location"]
+          location = location.first if location.is_a?(Array)
+          read = 0
+          response.read_body do |chunk|
+            raise STOP_READING if deadline && clock.call >= deadline
 
-              read += chunk.bytesize
-              raise STOP_READING if read >= BODY_LIMIT
-            end
+            read += chunk.bytesize
+            raise STOP_READING if read >= BODY_LIMIT
           end
         end
       rescue STOP_READING
@@ -168,6 +167,8 @@ module DocsExternalLinks
       return budget_error if deadline && clock.call >= deadline
 
       { status: status, location: location, error: nil }
+    rescue DEADLINE_EXCEEDED
+      budget_error
     rescue Net::OpenTimeout, Net::ReadTimeout
       deadline && clock.call >= deadline ? budget_error : { status: nil, location: nil, error: "timeout" }
     rescue OpenSSL::SSL::SSLError
@@ -178,6 +179,24 @@ module DocsExternalLinks
       stop_deadline_watchdog(watchdog)
       close_http(http)
     end
+  end
+
+  def self.run_http_request(http, request, deadline, clock)
+    operation = lambda do
+      http.start do
+        # Connection setup can finish after the deadline while started? was
+        # still false. Do not send the request in that case.
+        raise DEADLINE_EXCEEDED if deadline && clock.call >= deadline
+
+        http.request(request) { |response| yield response }
+      end
+    end
+    return operation.call unless deadline
+
+    remaining = deadline - clock.call
+    raise DEADLINE_EXCEEDED if remaining <= 0
+
+    Timeout.timeout(remaining, DEADLINE_EXCEEDED) { operation.call }
   end
 
   def self.budget_error
@@ -194,7 +213,7 @@ module DocsExternalLinks
 
         sleep [remaining, 0.02].min
       end
-      close_http(http)
+      interrupt_http(http)
     end
   end
 
@@ -206,7 +225,17 @@ module DocsExternalLinks
   end
 
   def self.close_http(http)
-    http.finish if http.started?
+    interrupt_http(http)
+  end
+
+  def self.interrupt_http(http)
+    begin
+      http.finish if http.started?
+    rescue IOError, SystemCallError
+      nil
+    end
+    socket = http.instance_variable_get(:@socket)
+    socket.close if socket && socket.respond_to?(:closed?) && !socket.closed?
   rescue IOError, SystemCallError
     nil
   end
@@ -576,8 +605,9 @@ module DocsExternalLinks
                        :confirm_persistent, :with_retries, :backoff, :target_safety,
                        :special_use_host?, :ip_literal?, :group_links, :request_url,
                        :append_section, :row, :default_resolver, :default_sleep,
-                       :monotonic_now, :expired?, :budget_error, :start_deadline_watchdog,
-                       :stop_deadline_watchdog, :close_http, :origin_of
+                       :monotonic_now, :expired?, :budget_error, :run_http_request,
+                       :start_deadline_watchdog, :stop_deadline_watchdog, :close_http,
+                       :interrupt_http, :origin_of
 end
 
 exit DocsExternalLinks.run if $PROGRAM_NAME == __FILE__
