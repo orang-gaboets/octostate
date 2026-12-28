@@ -201,28 +201,29 @@ downloaded. From the root of a clean disposable checkout, make sure the
 reviewed head's base ref is available and the package tests pass with module
 downloads disabled.
 
-For an exact replay of PR #373, create a detached worktree at its reviewed head
-and use its recorded base commit:
-
-```bash
-git worktree add --detach /tmp/octostate-pr373 \
-  4f3c27acedbe951a0f8a600650a5406181bc3e20
-cd /tmp/octostate-pr373
-```
-
-After the replay, return to the original checkout and remove the worktree with
-`git worktree remove /tmp/octostate-pr373`.
-
 The script clears inherited `GREMLINS_*` variables and uses an explicit
 temporary configuration so user or repository settings cannot change the
 selected operators or execution parameters. The default comparison base is
-`origin/main`. Pass an explicit base when replaying a recorded commit:
+`origin/main`. From the root of a checkout that contains the runner:
 
 ```bash
 bash .github/scripts/mutation-diff.sh
-# For the PR #373 replay above:
-# bash .github/scripts/mutation-diff.sh 7c84699e7f4194195f4cc6ad898c105e22542abb
 ```
+
+For an exact replay of PR #373, keep the current checkout's runner and point
+it at a detached worktree of the reviewed head. Historical revisions do not
+contain `.github/scripts/mutation-diff.sh`.
+
+```bash
+runner="$(pwd)/.github/scripts/mutation-diff.sh"
+git worktree add --detach /tmp/octostate-pr373 \
+  4f3c27acedbe951a0f8a600650a5406181bc3e20
+MUTATION_DIFF_REPO=/tmp/octostate-pr373 \
+  bash "$runner" 7c84699e7f4194195f4cc6ad898c105e22542abb
+```
+
+After the replay, remove the worktree with
+`git worktree remove /tmp/octostate-pr373`.
 
 The script skips packages with no diff because Gremlins v0.6.0 treats an empty
 diff as if every file changed.
