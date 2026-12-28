@@ -148,6 +148,10 @@ class ReleasePleaseAuthTest < Minitest::Test
         "VERIFY_GIT_AUTH" => "false",
         "RETRY_TAG" => "",
         "RETRY_COMMIT" => "",
+        "EVENT_NAME" => "push",
+        "RUN_ATTEMPT" => "1",
+        "WORKFLOW_REF" => "refs/heads/main",
+        "WORKFLOW_COMMIT" => COMMIT,
         "GH_TOKEN" => TOKEN,
         "RELEASE_CREDENTIAL_SOURCE" => "release-app",
         "RELEASE_TAG" => TAG,
@@ -161,6 +165,10 @@ class ReleasePleaseAuthTest < Minitest::Test
         "TEST_EMPTY_PEELED" => "false",
         "TEST_DRAFT" => "true",
         "TEST_TAG_NAME" => TAG,
+        "TEST_MANIFEST_VERSION" => "1.3.0",
+        "TEST_TAG_COMMIT" => COMMIT,
+        "TEST_ANNOTATED_TAG" => "false",
+        "TEST_ANNOTATED_SHA" => "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         "TEST_EXTRA_ASSET" => "false",
         "TEST_CORRUPT_ASSET" => "false",
         "TEST_CORRUPT_ASSET_NAME" => ASSET_NAMES.first,
@@ -291,6 +299,28 @@ class ReleasePleaseAuthTest < Minitest::Test
       if endpoint.include?("/releases/tags/")
         warn "gh: Not Found (HTTP 404)"
         exit 1
+      elsif endpoint.start_with?("#{repo}/contents/.release-please-manifest.json")
+        abort "manifest error" if fail_at == "manifest" || ENV["TEST_MANIFEST_FAILURE"] == "true"
+        abort "manifest ref must be the workflow commit" unless endpoint.end_with?("?ref=#{ENV.fetch('WORKFLOW_COMMIT')}")
+        if ENV["TEST_MANIFEST_INVALID"] == "true"
+          puts "not-json"
+        else
+          puts JSON.generate({ "." => ENV.fetch("TEST_MANIFEST_VERSION") })
+        end
+      elsif endpoint.start_with?("#{repo}/git/ref/tags/")
+        abort "tag ref error" if fail_at == "tagref" || ENV["TEST_REF_FAILURE"] == "true"
+        if ENV["TEST_REF_MISSING"] == "true"
+          warn "gh: Not Found (HTTP 404)"
+          exit 1
+        end
+        if ENV.fetch("TEST_ANNOTATED_TAG", "false") == "true"
+          puts JSON.generate({ "object" => { "type" => "tag", "sha" => ENV.fetch("TEST_ANNOTATED_SHA") } })
+        else
+          puts JSON.generate({ "object" => { "type" => "commit", "sha" => ENV.fetch("TEST_TAG_COMMIT") } })
+        end
+      elsif endpoint == "#{repo}/git/tags/#{ENV.fetch('TEST_ANNOTATED_SHA')}"
+        abort "annotated tag error" if fail_at == "annotated"
+        puts JSON.generate({ "object" => { "type" => "commit", "sha" => ENV.fetch("TEST_TAG_COMMIT") } })
       elsif endpoint == "#{repo}/releases?per_page=100"
         abort "discovery error" if fail_at == "discovery"
         count = Integer(ENV.fetch("TEST_MATCH_COUNT", "1"))
@@ -771,12 +801,166 @@ class ReleasePleaseAuthTest < Minitest::Test
     assert_predicate guard.fetch(:status), :success?, guard.fetch(:stderr)
   end
 
-  # A rerun keeps the original github.sha and inputs. Once release-please has
-  # created the release, rerunning the push run resolves nothing to package.
+  def recovery_overrides(overrides = {})
+    {
+      "CREATED_TAG" => "",
+      "CREATED_COMMIT" => "",
+      "RETRY_TAG" => "",
+      "RETRY_COMMIT" => "",
+      "EVENT_NAME" => "push",
+      "RUN_ATTEMPT" => "2",
+      "WORKFLOW_REF" => "refs/heads/main",
+      "WORKFLOW_COMMIT" => COMMIT
+    }.merge(overrides)
+  end
+
+  def resolve_outputs(result)
+    path = result.fetch(:output_path)
+    return {} unless File.file?(path)
+
+    File.read(path).lines.to_h { |line| line.chomp.split("=", 2) }
+  end
+
+  # A first attempt keeps the original github.sha and inputs. Once
+  # release-please has created the release, that first run resolves nothing
+  # unless recovery is eligible.
   def test_push_rerun_after_release_creation_packages_nothing
     outputs, guard = resolve_and_guard({ "CREATED_TAG" => "", "CREATED_COMMIT" => "" }, COMMIT)
     assert_equal "false", outputs.fetch("should_package")
     assert_nil guard
+  end
+
+  def test_push_rerun_recovers_one_matching_draft_on_the_original_commit
+    result = run_step("Resolve release to package", recovery_overrides)
+    assert_predicate result.fetch(:status), :success?, result.fetch(:stderr)
+    outputs = resolve_outputs(result)
+    assert_equal "true", outputs.fetch("should_package")
+    assert_equal TAG, outputs.fetch("tag")
+    assert_equal COMMIT, outputs.fetch("commit")
+
+    guard = run_step(
+      "Require the release commit to be the workflow commit",
+      { "RELEASE_COMMIT" => outputs.fetch("commit"), "WORKFLOW_COMMIT" => COMMIT }
+    )
+    assert_predicate guard.fetch(:status), :success?, guard.fetch(:stderr)
+    calls = gh_records(result).map { |call| call.find { |arg| arg.start_with?("repos/") } }
+    assert calls.any? { |endpoint| endpoint.include?("/contents/.release-please-manifest.json?ref=#{COMMIT}") }
+    refute calls.any? { |endpoint| endpoint.include?("/releases/tags/") }
+  end
+
+  def test_push_rerun_recovers_an_annotated_draft_tag
+    result = run_step("Resolve release to package", recovery_overrides("TEST_ANNOTATED_TAG" => "true"))
+    assert_predicate result.fetch(:status), :success?, result.fetch(:stderr)
+    outputs = resolve_outputs(result)
+    assert_equal "true", outputs.fetch("should_package")
+    assert_equal COMMIT, outputs.fetch("commit")
+  end
+
+  def test_first_attempt_and_dispatch_do_not_recover_an_existing_draft
+    first_attempt = run_step("Resolve release to package", recovery_overrides("RUN_ATTEMPT" => "1"))
+    assert_predicate first_attempt.fetch(:status), :success?, first_attempt.fetch(:stderr)
+    assert_equal "false", resolve_outputs(first_attempt).fetch("should_package")
+    assert_empty gh_records(first_attempt)
+
+    dispatch = run_step(
+      "Resolve release to package",
+      recovery_overrides("EVENT_NAME" => "workflow_dispatch")
+    )
+    assert_predicate dispatch.fetch(:status), :success?, dispatch.fetch(:stderr)
+    assert_equal "false", resolve_outputs(dispatch).fetch("should_package")
+    assert_empty gh_records(dispatch)
+  end
+
+  def test_push_rerun_with_no_matching_release_is_a_confirmed_absence
+    result = run_step("Resolve release to package", recovery_overrides("TEST_MATCH_COUNT" => "0"))
+    assert_predicate result.fetch(:status), :success?, result.fetch(:stderr)
+    assert_equal "false", resolve_outputs(result).fetch("should_package")
+  end
+
+  def test_later_main_rerun_does_not_recover_a_published_release_from_another_commit
+    result = run_step(
+      "Resolve release to package",
+      recovery_overrides(
+        "WORKFLOW_COMMIT" => ADVANCED_MAIN,
+        "TEST_DRAFT" => "false",
+        "TEST_TAG_COMMIT" => COMMIT
+      )
+    )
+    assert_predicate result.fetch(:status), :success?, result.fetch(:stderr)
+    assert_equal "false", resolve_outputs(result).fetch("should_package")
+  end
+
+  def test_push_rerun_recovery_fails_closed_on_ambiguous_or_invalid_state
+    scenarios = [
+      { "TEST_MATCH_COUNT" => "2" },
+      { "TEST_DRAFT" => "false" },
+      { "TEST_TAG_COMMIT" => ADVANCED_MAIN },
+      { "TEST_MANIFEST_INVALID" => "true" },
+      { "TEST_MANIFEST_FAILURE" => "true" },
+      { "TEST_API_FAILURE" => "discovery" },
+      { "TEST_MALFORMED_DISCOVERY" => "true" },
+      { "TEST_REF_MISSING" => "true" },
+      { "TEST_REF_FAILURE" => "true" },
+      { "TEST_CHANGE_AT" => "1:draft" },
+      { "TEST_CHANGE_AT" => "1:tag" },
+      { "WORKFLOW_REF" => "refs/heads/feature/test" }
+    ]
+    scenarios.each do |scenario|
+      result = run_step("Resolve release to package", recovery_overrides(scenario))
+      if scenario["WORKFLOW_REF"]
+        assert_predicate result.fetch(:status), :success?, scenario.inspect
+        assert_equal "false", resolve_outputs(result).fetch("should_package"), scenario.inspect
+        assert_empty gh_records(result)
+      else
+        refute_predicate result.fetch(:status), :success?, scenario.inspect
+        refute_equal "true", resolve_outputs(result)["should_package"], scenario.inspect
+      end
+    end
+  end
+
+  def test_recovery_cannot_bypass_source_binding_or_publish_after_overlap
+    names = @steps.map { |step| step["name"] }
+    resolve = names.index("Resolve release to package")
+    guard = names.index("Require the release commit to be the workflow commit")
+    upload = names.index("Upload and verify release artifacts")
+    assert_operator resolve, :<, guard
+    assert_operator guard, :<, upload
+    resolve_step = required_step("Resolve release to package")
+    assert_includes resolve_step.fetch("run"), "recover_existing_draft"
+    assert_includes resolve_step.fetch("run"), '"${RUN_ATTEMPT}" -gt 1'
+    assert_equal "steps.release.outputs.should_package == 'true'", required_step("Require the release commit to be the workflow commit").fetch("if")
+    assert_equal "steps.release.outputs.should_package == 'true'", required_step("Upload and verify release artifacts").fetch("if")
+
+    recovered = run_step("Resolve release to package", recovery_overrides)
+    assert_predicate recovered.fetch(:status), :success?, recovered.fetch(:stderr)
+    outputs = resolve_outputs(recovered)
+    published = run_step(
+      "Upload and verify release artifacts",
+      {
+        "RELEASE_TAG" => outputs.fetch("tag"),
+        "EXPECTED_COMMIT" => outputs.fetch("commit"),
+        "TEST_DRAFT" => "false"
+      }
+    )
+    refute_predicate published.fetch(:status), :success?
+    assert_no_release_edit(published)
+
+    overlapping_assets = run_step(
+      "Upload and verify release artifacts",
+      {
+        "RELEASE_TAG" => outputs.fetch("tag"),
+        "EXPECTED_COMMIT" => outputs.fetch("commit"),
+        "TEST_REPLACE_ASSET" => "true"
+      }
+    )
+    refute_predicate overlapping_assets.fetch(:status), :success?
+    assert_no_release_edit(overlapping_assets)
+  end
+
+  def test_release_workflow_serializes_overlapping_release_and_recovery_runs
+    concurrency = @workflow.fetch("concurrency")
+    assert_equal "release-please-${{ github.workflow }}", concurrency.fetch("group")
+    assert_equal false, concurrency.fetch("cancel-in-progress")
   end
 
   def test_release_job_uses_release_environment
@@ -812,6 +996,7 @@ class ReleasePleaseAuthTest < Minitest::Test
 
   def test_token_fallback_and_workflow_permissions_remain_unchanged
     names = [
+      "Resolve release to package",
       "Check out the exact release tag",
       "Upload and verify release artifacts",
       "Verify Release Please Git authentication"
@@ -875,6 +1060,7 @@ class ReleasePleaseAuthTest < Minitest::Test
 
   def test_workflow_shell_blocks_parse_as_bash
     names = [
+      "Resolve release to package",
       "Check out the exact release tag",
       "Upload and verify release artifacts",
       "Verify Release Please Git authentication",

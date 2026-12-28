@@ -97,17 +97,46 @@ is the release commit, so recovery depends on where the run failed and whether
 | Situation | Recovery |
 |---|---|
 | Failed before Release Please created the draft Release | Rerun the original run. It resolves the release normally. |
-| Failed after the draft exists, `main` still at the release commit | Dispatch a retry from `main` with `release_tag` and `release_commit` (below). |
+| Failed after the draft exists, `main` still at the release commit | Rerun the original push run, or dispatch a retry from `main` with `release_tag` and `release_commit` (below). |
 | A retry dispatch failed, release still a draft | Rerun that retry run. It keeps its inputs and commit. |
-| Failed after the draft exists, `main` has advanced | No supported recovery. A new retry fails before building. Needs a maintainer decision. |
-| Release already published | Not recoverable by the workflow. Retries require exactly one matching draft and fail closed. |
+| Failed after the draft exists, `main` has advanced | Rerun the original push run within 30 days. A new retry dispatch still fails the source-binding check. |
+| Original push run is older than 30 days | GitHub no longer allows the rerun. Needs a maintainer decision. |
+| Release already published | Not recoverable by the workflow. Packaging requires exactly one matching draft and fails closed. |
 
-Rerunning the original push run after the draft exists is not a recovery path.
 Release Please marks the release PR as tagged once it creates the release, so
-a rerun returns no new tag, resolves nothing to package, and succeeds without
-building. A delayed ordinary run whose Release Please result is older than its
-own commit fails the source-binding check. The workflow tests cover the
-resolution and guard steps for each case; Release Please's own rerun behavior
+a later attempt of the original push run returns no new tag. Recovery then
+runs only when all of these hold:
+
+- the event is a `push` to `refs/heads/main`
+- `github.run_attempt` is greater than 1
+- Release Please created no release on this attempt
+- `.release-please-manifest.json` at `github.sha` names version `X.Y.Z`
+- exactly one release exists for tag `vX.Y.Z`
+- that release is still a draft
+- the tag peels to `github.sha`
+
+The recovered tag then goes through the same source-binding guard, exact-tag
+checkout, provenance, upload, and identity rechecks as a normal release.
+Release packaging stays serialized: the workflow concurrency group does not
+cancel an in-progress run, and a later overlapping attempt waits rather than
+replacing assets under another publisher.
+
+A successful recovery packages and publishes the draft. These outcomes are
+different:
+
+- **No-op rerun:** a first attempt, a dispatch, or a rerun whose manifest tag
+  has no matching release succeeds with `should_package=false` and builds
+  nothing. A later `main` commit can share the published version in the
+  manifest; if that published tag belongs to another commit, the rerun is
+  also a no-op.
+- **Failed recovery:** more than one matching release, a published match whose
+  tag peels to this commit, a leftover draft whose tag peels elsewhere, a
+  missing tag, a manifest or API error, or a draft that is published or
+  retagged during recovery exits non-zero and uploads nothing.
+
+A delayed ordinary run whose Release Please result is older than its own
+commit still fails the source-binding check. The workflow tests cover the
+resolution, recovery, and guard steps; Release Please's own rerun behavior
 still needs hosted confirmation.
 
 To retry, set `release_tag` to the draft tag and `release_commit` to the commit
