@@ -232,10 +232,8 @@ func updateOpenIssue(repo RepositoryIdentity, appLogin string, attempt RunAttemp
 	if err != nil {
 		return IssueChange{}, fmt.Errorf("read watcher comments on issue #%d: %w", issue.Number, err)
 	}
-	if identityForAttempt(state.FirstFailure) != identityForAttempt(attempt) {
-		if _, ok := knownFailures[identityForAttempt(state.FirstFailure)]; !ok {
-			change.Comments = append(change.Comments, failureComment(state.FirstFailure))
-		}
+	if _, ok := knownFailures[identityForAttempt(state.FirstFailure)]; !ok {
+		change.Comments = append(change.Comments, failureComment(state.FirstFailure))
 	}
 	if skip, diagnostic := appendFailureEvidence(&change, attempt, state, knownFailures); skip {
 		change.Diagnostic = diagnostic
@@ -293,6 +291,12 @@ func appendFailureEvidence(change *IssueChange, attempt RunAttempt, state Incide
 	}
 	if identityForAttempt(state.FirstFailure) != identityForAttempt(attempt) && !attemptLess(state.FirstFailure, attempt) {
 		return true, "failure predates this incident; skipped evidence"
+	}
+	marker := failureMarker(attempt)
+	for _, comment := range change.Comments {
+		if comment.Marker == marker {
+			return false, ""
+		}
 	}
 	change.Comments = append(change.Comments, failureComment(attempt))
 	return false, ""

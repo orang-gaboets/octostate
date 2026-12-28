@@ -104,6 +104,23 @@ event can retry a missing first-failure comment because that attempt is stored
 in the incident body; evidence for another attempt can remain missing unless
 that attempt's event is replayed.
 
+The first incidents for #431 and #432 hit that gap on creation. Watcher runs
+[48862334517](https://github.com/orang-gaboets/octostate/actions/runs/48862334517)
+and
+[48879209918](https://github.com/orang-gaboets/octostate/actions/runs/48879209918)
+created the issues, then failed with `issue create readback found 0 incidents;
+expected 1` because the following issue list did not include the new issue.
+That error was returned before the failure comment was posted, so the comment
+was written only when a later recovery updated the open incident. A successful
+create response now identifies the issue. The watcher reads that issue directly
+and posts the failure comment in the same cycle when the direct read matches
+the requested open incident. It does not issue a second create to compensate
+for list lag. If that read or the comment write is missing or unclear, the run
+fails visibly and does not retry the write. A later eligible event re-reads
+the open incident and adds the first-failure comment when that App-authored
+run/attempt marker is absent, including when the later event is the same
+failure. Closed incidents are not modified.
+
 The watcher does not monitor or notify on its own failed runs. Maintainers need
 to monitor the Actions Watcher run history because a failed handler is not
 automatically retried. If the watcher detects a maintainer edit to an incident's
