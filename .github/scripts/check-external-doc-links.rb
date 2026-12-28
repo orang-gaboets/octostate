@@ -148,36 +148,45 @@ module DocsExternalLinks
     watchdog = start_deadline_watchdog(http, deadline, clock)
     begin
       begin
-        run_http_request(http, request, deadline, clock) do |response|
-          status = response.code.to_i
-          location = response["location"]
-          location = location.first if location.is_a?(Array)
-          read = 0
-          response.read_body do |chunk|
-            raise STOP_READING if deadline && clock.call >= deadline
+        begin
+          run_http_request(http, request, deadline, clock) do |response|
+            status = response.code.to_i
+            location = response["location"]
+            location = location.first if location.is_a?(Array)
+            read = 0
+            response.read_body do |chunk|
+              raise STOP_READING if deadline && clock.call >= deadline
 
-            read += chunk.bytesize
-            raise STOP_READING if read >= BODY_LIMIT
+              read += chunk.bytesize
+              raise STOP_READING if read >= BODY_LIMIT
+            end
           end
+        rescue STOP_READING
+          # Status and Location are already captured. Raising skips Net::HTTP's
+          # post-block body drain, and the transport closes the connection.
         end
-      rescue STOP_READING
-        # Status and Location are already captured. Raising skips Net::HTTP's
-        # post-block body drain, and the transport closes the connection.
-      end
-      return budget_error if deadline && clock.call >= deadline
+        return budget_error if deadline && clock.call >= deadline
 
-      { status: status, location: location, error: nil }
+        { status: status, location: location, error: nil }
+      rescue DEADLINE_EXCEEDED
+        budget_error
+      rescue Net::OpenTimeout, Net::ReadTimeout
+        deadline && clock.call >= deadline ? budget_error : { status: nil, location: nil, error: "timeout" }
+      rescue OpenSSL::SSL::SSLError
+        deadline && clock.call >= deadline ? budget_error : { status: nil, location: nil, error: "tls error" }
+      rescue SystemCallError, SocketError, IOError
+        deadline && clock.call >= deadline ? budget_error : { status: nil, location: nil, error: "connection error" }
+      ensure
+        # Timeout delivers DEADLINE_EXCEEDED on the next blocking call. The
+        # request rescue has already finished by the time the watchdog is joined.
+        begin
+          stop_deadline_watchdog(watchdog)
+        ensure
+          close_http(http)
+        end
+      end
     rescue DEADLINE_EXCEEDED
       budget_error
-    rescue Net::OpenTimeout, Net::ReadTimeout
-      deadline && clock.call >= deadline ? budget_error : { status: nil, location: nil, error: "timeout" }
-    rescue OpenSSL::SSL::SSLError
-      deadline && clock.call >= deadline ? budget_error : { status: nil, location: nil, error: "tls error" }
-    rescue SystemCallError, SocketError, IOError
-      deadline && clock.call >= deadline ? budget_error : { status: nil, location: nil, error: "connection error" }
-    ensure
-      stop_deadline_watchdog(watchdog)
-      close_http(http)
     end
   end
 
@@ -206,7 +215,7 @@ module DocsExternalLinks
   def self.start_deadline_watchdog(http, deadline, clock)
     return nil unless deadline
 
-    Thread.new do
+    thread = Thread.new do
       loop do
         remaining = deadline - clock.call
         break if remaining <= 0
@@ -214,7 +223,11 @@ module DocsExternalLinks
         sleep [remaining, 0.02].min
       end
       interrupt_http(http)
+    rescue IOError, SystemCallError
+      nil
     end
+    thread.report_on_exception = false
+    thread
   end
 
   def self.stop_deadline_watchdog(watchdog)
@@ -222,6 +235,8 @@ module DocsExternalLinks
 
     watchdog.kill
     watchdog.join
+  rescue IOError, SystemCallError
+    nil
   end
 
   def self.close_http(http)
