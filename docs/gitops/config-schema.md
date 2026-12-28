@@ -129,6 +129,11 @@ as omitted by `config validate`, while the schema describes privacy as a
 string enum and an editor may flag `null`. Use `config validate` to resolve
 these cases.
 
+Optional invitation roles (`invites[].role`) and team membership roles
+(`teams[].members[].role`) have a similar difference: the loader decodes
+explicit `null` as an empty value and `config validate` accepts it as omitted,
+while the schema's enum/string definitions may flag `null`.
+
 ## Members
 
 Each top-level member entry requires:
