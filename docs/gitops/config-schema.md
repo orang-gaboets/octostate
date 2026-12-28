@@ -251,8 +251,8 @@ Each team entry requires:
 Common team fields:
 
 - `description` - managed as a normal string
-- `privacy` - should be one of the supported GitHub privacy values when the
-  team is being managed
+- `privacy` - optional for a team that already exists, required to create one
+  (see below)
 - `parent_slug` - optional parent team reference
 - `members` - optional list of team memberships
 - `repositories` - optional list of team repository permissions
@@ -273,6 +273,20 @@ Supported team privacy values:
 
 - `closed`
 - `secret`
+
+Omitting `privacy` means different things depending on whether the team
+exists:
+
+- **Existing team:** privacy is unmanaged. Octostate keeps the live value and
+  plans no privacy change. Other changes to the team still apply.
+- **New team:** Octostate does not choose a default. The team create is
+  reported as not executable, along with everything that needs the team: its
+  memberships and repository permissions, new child teams, existing teams
+  moving under it, and invites into it. `config apply --require-executable`
+  fails on it.
+
+`config validate` accepts an omitted `privacy` because it can't tell whether
+the team exists. It still rejects unsupported values.
 
 Team members must also exist in top-level `members`.
 

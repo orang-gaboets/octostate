@@ -85,6 +85,70 @@ Related to #456
 A pull request that coherently resolves several issues may use more than one
 `Closes` line.
 
+## Issue and pull-request metadata
+
+Set metadata when you create an issue or pull request, so maintainers don't
+have to classify it afterwards. This applies equally to human and AI
+contributors. Contributors without triage access may be unable to set some
+fields; say so in the issue or pull request instead.
+
+- **Labels.** Apply existing labels only. List them with `gh label list`, and
+  never create new labels. Add one category label (`bug`, `enhancement`,
+  `documentation` or `chore`) and every scope label that fits (`gitops`,
+  `config`, `ci`, `security`, `go`, `github_actions` or `dependencies`).
+- **Milestone.** Set an existing milestone when the work belongs to the agreed
+  roadmap, for example when the parent issue or the maintainer's request names
+  one. Leave it unset when that's unclear, say why, and never create a
+  milestone without maintainer approval.
+- **Issue type.** Set `Task`, `Bug` or `Feature` on issues.
+- **Project priority.** Set the organization issue field named Priority on
+  issues when your access allows it. Recommend one in the issue otherwise.
+- **Automation-owned and control labels.** Leave `autorelease: pending`,
+  `autorelease: tagged`, `actions-watcher`, `workflow: failing` and
+  `workflow: recovered` to their automation. `release: ready` approves a
+  release and is applied only by an authorized maintainer.
+
+Before creating:
+
+- [ ] Category and scope labels chosen from `gh label list`
+- [ ] Milestone chosen, or the reason it is unset noted
+- [ ] For issues, type and priority chosen
+
+After creating, read the metadata back instead of assuming the request
+succeeded:
+
+```bash
+gh api repos/orang-gaboets/octostate/issues/<number> \
+  --jq '{type: .type.name, labels: [.labels[].name], milestone: .milestone.title}'
+```
+
+Pull requests use the same endpoint for type, labels, and milestone. Read
+Priority from the issue field values API. Report `single_select_option.name`
+(`value` is the option id):
+
+```bash
+gh api repos/orang-gaboets/octostate/issues/<number>/issue-field-values \
+  --jq '[.[] | select(.issue_field_name == "Priority") | .single_select_option.name][0] // "unset"'
+```
+
+The command prints `unset` when no Priority value is stored. Report the field
+as unset.
+
+When the command fails, report Priority as inaccessible, quote the error, and
+leave the field unverified. An unknown issue number fails with HTTP 404
+`Not Found`.
+
+`gh project item-list` reads a project item. It requires the `project` token
+scope and a project that contains the issue. Report that read as inaccessible
+when the token lacks the `project` scope, when GitHub cannot resolve the
+project (`Could not resolve to a ProjectV2`), or when the issue has no project
+item. Then read Priority with the issue field values command. An issue with
+no project item can still have a Priority value.
+
+If tooling or permissions prevented a field from being set, report which
+field is missing, why, and what manual follow-up is needed. Don't report an
+unverified field as set.
+
 ## Commit and pull-request titles
 
 Commits that land on `main` must stay compatible with the repository's

@@ -50,7 +50,7 @@ The complete newcomer walkthrough, including a fuller example, is in
 
 ## Install
 
-Use Go 1.26.11 or later in the 1.26 series, or Go 1.27.4 or later, when
+Use Go 1.26.12 or later in the 1.26 series, or Go 1.27.5 or later, when
 installing from source with `go install`, embedding Octostate in a Go program,
 or developing the repository. A Go installation is not required for normal CLI
 use from a prebuilt archive.
@@ -109,7 +109,7 @@ When `--token` is supplied, including as `--token=`, it takes precedence over
 `OCTOSTATE_GITHUB_TOKEN`. Octostate intentionally ignores `GH_TOKEN` and
 `GITHUB_TOKEN`.
 
-`config validate` and `audit diff` are offline once their required files exist.
+`config validate`, `config export` and `audit diff` are offline once their required files exist.
 The other GitOps commands read live GitHub state, and `config apply` can mutate
 supported resources.
 
