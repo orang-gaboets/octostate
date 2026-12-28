@@ -243,23 +243,9 @@ func TestOrganizationSchemaLoaderAndValidatorProbes(t *testing.T) {
 		t.Error("repository description schema allows null even though validation rejects it")
 	}
 
-	for _, required := range []struct {
-		path  []string
-		field string
-	}{
-		{nil, "organization"},
-		{[]string{"properties", "members", "items"}, "username"},
-		{[]string{"properties", "members", "items"}, "role"},
-		{[]string{"properties", "teams", "items", "properties", "members", "items"}, "username"},
-		{[]string{"properties", "repositories", "items"}, "name"},
-		{[]string{"properties", "repositories", "items"}, "visibility"},
-		{[]string{"properties", "teams", "items"}, "slug"},
-		{[]string{"properties", "teams", "items"}, "name"},
-		{[]string{"properties", "teams", "items", "properties", "repositories", "items"}, "name"},
-		{[]string{"properties", "teams", "items", "properties", "repositories", "items"}, "permission"},
-	} {
-		if !schemaRequires(schema, required.path, required.field) {
-			t.Errorf("schema path %q does not require %q", required.path, required.field)
+	for _, mapping := range organizationSchemaRequiredFieldMappings() {
+		if err := compareSchemaRequiredFields(schema, mapping); err != nil {
+			t.Error(err)
 		}
 	}
 	invite, ok := schemaMapAt(schema, "properties", "invites", "items")
@@ -294,6 +280,11 @@ func TestOrganizationSchemaLoaderAndValidatorProbes(t *testing.T) {
 			name:      "minimal config",
 			yaml:      "organization: acme\n",
 			wantValid: true,
+		},
+		{
+			name:      "organization is required",
+			yaml:      "members: []\n",
+			wantValid: false,
 		},
 		{
 			name:      "null collections normalize as empty",
@@ -353,9 +344,44 @@ teams:
 			wantValid: true,
 		},
 		{
+			name:      "optional null invite role",
+			yaml:      "organization: acme\ninvites:\n  - username: octocat\n    role: null\n",
+			wantValid: true,
+		},
+		{
+			name: "optional null team member role and omitted team privacy",
+			yaml: `organization: acme
+members:
+  - username: alice
+    role: member
+teams:
+  - slug: platform
+    name: Platform
+    members:
+      - username: alice
+        role: null
+`,
+			wantValid: true,
+		},
+		{
 			name:      "privacy null becomes empty and validates",
 			yaml:      "organization: acme\nteams:\n  - slug: platform\n    name: Platform\n    privacy: null\n",
 			wantValid: true,
+		},
+		{
+			name:      "organization member username is required",
+			yaml:      "organization: acme\nmembers:\n  - role: member\n",
+			wantValid: false,
+		},
+		{
+			name:      "organization member role is required",
+			yaml:      "organization: acme\nmembers:\n  - username: alice\n",
+			wantValid: false,
+		},
+		{
+			name:      "invite identity is required",
+			yaml:      "organization: acme\ninvites:\n  - role: admin\n",
+			wantValid: false,
 		},
 		{
 			name:      "invite identity null is rejected semantically",
@@ -378,6 +404,16 @@ teams:
 			wantValid: true,
 		},
 		{
+			name:      "repository name is required",
+			yaml:      "organization: acme\nrepositories:\n  - visibility: private\n",
+			wantValid: false,
+		},
+		{
+			name:      "repository visibility is required",
+			yaml:      "organization: acme\nrepositories:\n  - name: app\n",
+			wantValid: false,
+		},
+		{
 			name:      "empty template fields are treated as omitted",
 			yaml:      "organization: acme\nrepositories:\n  - name: app\n    visibility: private\n    template:\n      owner: ''\n      name: ''\n",
 			wantValid: true,
@@ -385,6 +421,40 @@ teams:
 		{
 			name:      "include all branches requires a template pair",
 			yaml:      "organization: acme\nrepositories:\n  - name: app\n    visibility: private\n    template:\n      include_all_branches: true\n",
+			wantValid: false,
+		},
+		{
+			name:      "team slug is required",
+			yaml:      "organization: acme\nteams:\n  - name: Platform\n",
+			wantValid: false,
+		},
+		{
+			name:      "team name is required",
+			yaml:      "organization: acme\nteams:\n  - slug: platform\n",
+			wantValid: false,
+		},
+		{
+			name: "team member username is required",
+			yaml: `organization: acme
+members:
+  - username: alice
+    role: member
+teams:
+  - slug: platform
+    name: Platform
+    members:
+      - role: maintainer
+`,
+			wantValid: false,
+		},
+		{
+			name:      "team repository name is required",
+			yaml:      "organization: acme\nteams:\n  - slug: platform\n    name: Platform\n    repositories:\n      - owner: acme\n        permission: push\n",
+			wantValid: false,
+		},
+		{
+			name:      "team repository permission is required",
+			yaml:      "organization: acme\nteams:\n  - slug: platform\n    name: Platform\n    repositories:\n      - owner: acme\n        name: app\n",
 			wantValid: false,
 		},
 		{
@@ -466,6 +536,9 @@ func TestOrganizationSchemaRequiresCompleteRepositoryTemplate(t *testing.T) {
 			t.Errorf("template condition trigger %d does not require %q", index, field)
 			continue
 		}
+		if err := compareRequiredFieldSet(trigger, []string{field}); err != nil {
+			t.Errorf("template condition trigger %q: %v", field, err)
+		}
 		property, ok := schemaMapAt(trigger, "properties", field)
 		if !ok || property["pattern"] != `\S` {
 			t.Errorf("template condition trigger %q does not require a nonblank value", field)
@@ -476,8 +549,13 @@ func TestOrganizationSchemaRequiresCompleteRepositoryTemplate(t *testing.T) {
 		t.Error("include_all_branches trigger is not required")
 	} else if property, ok := schemaMapAt(includeBranches, "properties", "include_all_branches"); !ok || property["const"] != true {
 		t.Error("include_all_branches trigger does not require true")
+	} else if err := compareRequiredFieldSet(includeBranches, []string{"include_all_branches"}); err != nil {
+		t.Errorf("include_all_branches template trigger: %v", err)
 	}
 
+	if err := compareRequiredFieldSet(thenSchema, []string{"owner", "name"}); err != nil {
+		t.Errorf("template conditional requirements: %v", err)
+	}
 	for _, field := range []string{"owner", "name"} {
 		if !schemaRequires(thenSchema, nil, field) {
 			t.Errorf("template then clause does not require %q", field)
@@ -547,6 +625,43 @@ func TestOrganizationSchemaDriftCheckDetectsWrongPropertyType(t *testing.T) {
 	}
 }
 
+func TestOrganizationSchemaDriftCheckDetectsRequiredPrivacy(t *testing.T) {
+	t.Parallel()
+
+	schema := loadOrganizationSchema(t)
+	encoded, err := json.Marshal(schema)
+	if err != nil {
+		t.Fatalf("marshal schema copy: %v", err)
+	}
+	var broken map[string]any
+	if err := json.Unmarshal(encoded, &broken); err != nil {
+		t.Fatalf("parse schema copy: %v", err)
+	}
+	team, ok := schemaMapAt(broken, "properties", "teams", "items")
+	if !ok {
+		t.Fatal("team schema is missing")
+	}
+	required, ok := team["required"].([]any)
+	if !ok {
+		t.Fatalf("team required fields = %v, want an array", team["required"])
+	}
+	team["required"] = append(required, "privacy")
+
+	var teamMapping organizationSchemaRequiredFieldMapping
+	for _, mapping := range organizationSchemaRequiredFieldMappings() {
+		if mapping.name == "TeamSpec" {
+			teamMapping = mapping
+			break
+		}
+	}
+	if teamMapping.name == "" {
+		t.Fatal("TeamSpec required-field mapping is missing")
+	}
+	if err := compareSchemaRequiredFields(broken, teamMapping); err == nil || !strings.Contains(err.Error(), "privacy") {
+		t.Fatalf("required-field drift error = %v, want extra privacy field", err)
+	}
+}
+
 func TestOrganizationSchemaDriftCheckDetectsNewCustomYAMLField(t *testing.T) {
 	t.Parallel()
 
@@ -583,6 +698,61 @@ type organizationSchemaTypeMapping struct {
 	configType reflect.Type
 	path       []string
 	customKeys []string
+}
+
+type organizationSchemaRequiredFieldMapping struct {
+	name     string
+	path     []string
+	required []string
+}
+
+func organizationSchemaRequiredFieldMappings() []organizationSchemaRequiredFieldMapping {
+	return []organizationSchemaRequiredFieldMapping{
+		{"OrganizationConfig", nil, []string{"organization"}},
+		{"OrganizationMemberSpec", []string{"properties", "members", "items"}, []string{"username", "role"}},
+		{"InviteSpec", []string{"properties", "invites", "items"}, nil},
+		{"RepositorySpec", []string{"properties", "repositories", "items"}, []string{"name", "visibility"}},
+		{"TemplateSpec", []string{"properties", "repositories", "items", "properties", "template"}, nil},
+		{"TeamSpec", []string{"properties", "teams", "items"}, []string{"slug", "name"}},
+		{"TeamMemberSpec", []string{"properties", "teams", "items", "properties", "members", "items"}, []string{"username"}},
+		{"TeamRepositorySpec", []string{"properties", "teams", "items", "properties", "repositories", "items"}, []string{"name", "permission"}},
+	}
+}
+
+func compareSchemaRequiredFields(schema map[string]any, mapping organizationSchemaRequiredFieldMapping) error {
+	object, ok := schemaMapAt(schema, mapping.path...)
+	if !ok {
+		return fmt.Errorf("%s schema path %q is missing", mapping.name, mapping.path)
+	}
+	if err := compareRequiredFieldSet(object, mapping.required); err != nil {
+		return fmt.Errorf("%s: %w", mapping.name, err)
+	}
+	return nil
+}
+
+func compareRequiredFieldSet(object map[string]any, want []string) error {
+	var got []string
+	if raw, exists := object["required"]; exists {
+		items, ok := raw.([]any)
+		if !ok {
+			return fmt.Errorf("required fields = %v, want an array", raw)
+		}
+		got = make([]string, 0, len(items))
+		for _, item := range items {
+			field, ok := item.(string)
+			if !ok {
+				return fmt.Errorf("required field %v is not a string", item)
+			}
+			got = append(got, field)
+		}
+	}
+	want = append([]string(nil), want...)
+	sort.Strings(got)
+	sort.Strings(want)
+	if !equalStrings(got, want) {
+		return fmt.Errorf("required fields = %v, want %v", got, want)
+	}
+	return nil
 }
 
 func organizationSchemaTypeMappings() []organizationSchemaTypeMapping {
