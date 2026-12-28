@@ -547,6 +547,37 @@ func TestOrganizationSchemaDriftCheckDetectsWrongPropertyType(t *testing.T) {
 	}
 }
 
+func TestOrganizationSchemaDriftCheckDetectsNewCustomYAMLField(t *testing.T) {
+	t.Parallel()
+
+	schema := loadOrganizationSchema(t)
+	var inviteMapping organizationSchemaTypeMapping
+	for _, mapping := range organizationSchemaTypeMappings() {
+		if mapping.name == "InviteSpec" {
+			inviteMapping = mapping
+			break
+		}
+	}
+	if inviteMapping.configType == nil {
+		t.Fatal("InviteSpec schema mapping is missing")
+	}
+
+	fields := make([]reflect.StructField, inviteMapping.configType.NumField()+1)
+	for index := 0; index < inviteMapping.configType.NumField(); index++ {
+		fields[index] = inviteMapping.configType.Field(index)
+	}
+	fields[len(fields)-1] = reflect.StructField{
+		Name: "ExternalID",
+		Type: reflect.TypeOf(""),
+		Tag:  reflect.StructTag(`yaml:"external_id"`),
+	}
+	inviteMapping.configType = reflect.StructOf(fields)
+
+	if err := compareSchemaTypeProperties(schema, inviteMapping); err == nil || !strings.Contains(err.Error(), "external_id") {
+		t.Fatalf("drift check error = %v, want unmapped external_id field", err)
+	}
+}
+
 type organizationSchemaTypeMapping struct {
 	name       string
 	configType reflect.Type
@@ -573,15 +604,21 @@ func compareSchemaTypeProperties(schema map[string]any, mapping organizationSche
 		return fmt.Errorf("schema path %q is missing", mapping.path)
 	}
 
-	want := mapping.customKeys
-	if want == nil {
-		want = make([]string, 0, mapping.configType.NumField())
-		for i := 0; i < mapping.configType.NumField(); i++ {
-			if key := yamlFieldName(mapping.configType.Field(i)); key != "" {
-				want = append(want, key)
-			}
+	fieldKeys := make([]string, 0, mapping.configType.NumField())
+	for i := 0; i < mapping.configType.NumField(); i++ {
+		if key := yamlFieldName(mapping.configType.Field(i)); key != "" {
+			fieldKeys = append(fieldKeys, key)
 		}
 	}
+	sort.Strings(fieldKeys)
+	if mapping.customKeys != nil {
+		customKeys := append([]string(nil), mapping.customKeys...)
+		sort.Strings(customKeys)
+		if !equalStrings(customKeys, fieldKeys) {
+			return fmt.Errorf("%s custom YAML key mapping = %v, want exported YAML-tagged fields %v", mapping.name, customKeys, fieldKeys)
+		}
+	}
+	want := fieldKeys
 	got := make([]string, 0, len(properties))
 	for key := range properties {
 		got = append(got, key)
