@@ -171,6 +171,9 @@ jobs:
           bash -n .github/scripts/live-integration.test.sh
           bash -n .github/scripts/verify-trusted-main.sh
           bash -n .github/scripts/verify-trusted-main.test.sh
+          bash -n .github/scripts/mutation-diff.sh
+          bash -n .github/scripts/mutation-testing.sh
+          bash -n .github/scripts/mutation-testing.test.sh
 
       - name: Run ShellCheck v0.11.0
         run: >
@@ -186,6 +189,9 @@ jobs:
           .github/scripts/live-integration.test.sh
           .github/scripts/verify-trusted-main.sh
           .github/scripts/verify-trusted-main.test.sh
+          .github/scripts/mutation-diff.sh
+          .github/scripts/mutation-testing.sh
+          .github/scripts/mutation-testing.test.sh
 
       - name: Test Git remote authentication helper
         run: bash .github/scripts/git-remote-auth.test.sh
@@ -198,6 +204,9 @@ jobs:
 
       - name: Test trusted-main verification
         run: bash .github/scripts/verify-trusted-main.test.sh
+
+      - name: Test mutation-testing helpers
+        run: bash .github/scripts/mutation-testing.test.sh
 
       - name: Test live integration harness
         run: bash .github/scripts/live-integration.test.sh
