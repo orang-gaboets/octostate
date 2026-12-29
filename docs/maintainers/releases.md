@@ -118,8 +118,9 @@ runs only when all of these hold:
 The recovered tag then goes through the same source-binding guard, exact-tag
 checkout, provenance, upload, and identity rechecks as a normal release.
 Release packaging stays serialized: the workflow concurrency group does not
-cancel an in-progress run, and a later overlapping attempt waits rather than
-replacing assets under another publisher.
+cancel an in-progress run. A later overlapping attempt may wait, but GitHub
+can replace a pending run with a newer one. If a recovery run is displaced,
+rerun it again within the supported recovery window.
 
 A successful recovery packages and publishes the draft. These outcomes are
 different:
@@ -131,8 +132,11 @@ different:
   also a no-op.
 - **Failed recovery:** more than one matching release, a published match whose
   tag peels to this commit, a leftover draft whose tag peels elsewhere, a
-  missing tag, a manifest or API error, or a draft that is published or
-  retagged during recovery exits non-zero and uploads nothing.
+  missing tag, a manifest or API error, or a draft or tag identity change
+  detected during recovery exits non-zero. Failures before upload leave the
+  existing draft assets untouched; failures during or after upload can leave
+  a partially replaced draft. The workflow refuses to publish when a required
+  check fails.
 
 A delayed ordinary run whose Release Please result is older than its own
 commit still fails the source-binding check. The workflow tests cover the

@@ -323,8 +323,25 @@ class ReleasePleaseAuthTest < Minitest::Test
         puts JSON.generate({ "object" => { "type" => "commit", "sha" => ENV.fetch("TEST_TAG_COMMIT") } })
       elsif endpoint == "#{repo}/releases?per_page=100"
         abort "discovery error" if fail_at == "discovery"
+        if ENV["TEST_EMPTY_PAGES"] == "true"
+          puts JSON.generate([[]])
+          exit 0
+        end
         count = Integer(ENV.fetch("TEST_MATCH_COUNT", "1"))
-        releases = Array.new(count) { |i| { "id" => 42 + i, "tag_name" => ENV.fetch("TEST_TAG_NAME"), "draft" => ENV.fetch("TEST_DRAFT") == "true" } }
+        tag_name = ENV.fetch("TEST_NONMATCHING_TAG", ENV.fetch("TEST_TAG_NAME"))
+        releases = Array.new(count) { |i| { "id" => 42 + i, "tag_name" => tag_name, "draft" => ENV.fetch("TEST_DRAFT") == "true" } }
+        case ENV.fetch("TEST_RELEASE_RECORD", "")
+        when "missing_tag"
+          releases = [{ "id" => 42, "draft" => true }]
+        when "null_tag"
+          releases = [{ "id" => 42, "tag_name" => nil, "draft" => true }]
+        when "invalid_tag"
+          releases = [{ "id" => 42, "tag_name" => 13, "draft" => true }]
+        when "empty_tag"
+          releases = [{ "id" => 42, "tag_name" => "", "draft" => true }]
+        when "non_object"
+          releases = [nil]
+        end
         puts JSON.generate([ENV["TEST_MALFORMED_DISCOVERY"] == "true" ? {} : [], releases])
       elsif endpoint == "#{repo}/releases/42" && !args.include?("PATCH")
         state["reads"] += 1
@@ -872,9 +889,24 @@ class ReleasePleaseAuthTest < Minitest::Test
   end
 
   def test_push_rerun_with_no_matching_release_is_a_confirmed_absence
-    result = run_step("Resolve release to package", recovery_overrides("TEST_MATCH_COUNT" => "0"))
-    assert_predicate result.fetch(:status), :success?, result.fetch(:stderr)
-    assert_equal "false", resolve_outputs(result).fetch("should_package")
+    [
+      { "TEST_MATCH_COUNT" => "0" },
+      { "TEST_EMPTY_PAGES" => "true" },
+      { "TEST_NONMATCHING_TAG" => "v9.9.9" }
+    ].each do |scenario|
+      result = run_step("Resolve release to package", recovery_overrides(scenario))
+      assert_predicate result.fetch(:status), :success?, "#{scenario.inspect}: #{result.fetch(:stderr)}"
+      assert_equal "false", resolve_outputs(result).fetch("should_package"), scenario.inspect
+    end
+  end
+
+  def test_push_rerun_recovery_rejects_malformed_release_records
+    %w[missing_tag null_tag invalid_tag empty_tag non_object].each do |record|
+      result = run_step("Resolve release to package", recovery_overrides("TEST_RELEASE_RECORD" => record))
+      refute_predicate result.fetch(:status), :success?, record
+      refute_equal "true", resolve_outputs(result)["should_package"], record
+      assert_includes result.fetch(:stderr), "release listing returned an unexpected payload"
+    end
   end
 
   def test_later_main_rerun_does_not_recover_a_published_release_from_another_commit

@@ -138,6 +138,8 @@ jobs:
             }
             match_count=$(jq -er --arg tag "${expected_tag}" '
               if type == "array" and all(.[]; type == "array") then . else error("invalid release pages") end |
+              if all(.[][]; type == "object" and (.tag_name | type == "string" and length > 0)) then .
+              else error("invalid release records") end |
               [ .[][] | select(.tag_name == $tag) ] | length
             ' <<<"${releases}") || {
               echo 'release listing returned an unexpected payload' >&2
