@@ -14,6 +14,15 @@ readonly ALLOWED_TARGETS=(
   all-four
 )
 readonly EMPTY_RUN_NOTICE='empty run, no mutation-testing evidence'
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+readonly SCRIPT_DIR
+readonly DEFAULT_REVIEWED_SHAS_FILE="$SCRIPT_DIR/../mutation-testing-reviewed-shas.txt"
+readonly ALL_PACKAGES=(
+  pkg/gitops/plan
+  pkg/gitops/diff
+  pkg/gitops/apply
+  internal/teamorigin
+)
 
 usage() {
   echo "usage: $0 validate-inputs|verify-revisions|write-provenance|classify|record-incomplete" >&2
@@ -83,7 +92,34 @@ fetch_trusted_refs() {
   fi
 
   git fetch --no-tags --prune origin '+refs/heads/main:refs/remotes/origin/main'
-  git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
+}
+
+reviewed_shas_file() {
+  if [ -n "${MUTATION_TESTING_REVIEWED_SHAS_FILE:-}" ]; then
+    printf '%s\n' "$MUTATION_TESTING_REVIEWED_SHAS_FILE"
+    return
+  fi
+  printf '%s\n' "$DEFAULT_REVIEWED_SHAS_FILE"
+}
+
+is_reviewed_historical_sha() {
+  local sha=$1
+  local file line
+  file=$(reviewed_shas_file)
+  [ -f "$file" ] || die "reviewed SHA allowlist is missing: $file"
+
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      ''|\#*)
+        continue
+        ;;
+    esac
+    is_full_sha "$line" || die "reviewed SHA allowlist contains an invalid entry: $line"
+    if [ "$line" = "$sha" ]; then
+      return 0
+    fi
+  done <"$file"
+  return 1
 }
 
 ensure_commit_object() {
@@ -106,7 +142,6 @@ ensure_commit_object() {
 
 is_on_trusted_history() {
   local sha=$1
-  local ref
 
   if git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null; then
     if git merge-base --is-ancestor "$sha" refs/remotes/origin/main; then
@@ -114,13 +149,9 @@ is_on_trusted_history() {
     fi
   fi
 
-  while IFS= read -r ref; do
-    [ -n "$ref" ] || continue
-    [ "$ref" = refs/remotes/origin/HEAD ] && continue
-    if git merge-base --is-ancestor "$sha" "$ref"; then
-      return 0
-    fi
-  done < <(git for-each-ref --format='%(refname)' refs/remotes/origin)
+  if is_reviewed_historical_sha "$sha"; then
+    return 0
+  fi
 
   return 1
 }
@@ -178,7 +209,7 @@ json_is_gremlins_report() {
       (.mutations | type) == "array" and
       all(.mutations[]?;
         type == "object" and
-        (.status | type) == "string" and
+        (.status | IN("KILLED", "LIVED", "NOT VIABLE", "TIMED OUT", "NOT COVERED", "SKIPPED")) and
         (.type | type) == "string" and
         (.line | type) == "number"
       )
@@ -258,6 +289,73 @@ emit_lived_annotations() {
   )
 }
 
+expected_packages() {
+  require_env TARGETS
+  is_allowed_target "$TARGETS" || die "targets must be one of: ${ALLOWED_TARGETS[*]}"
+  case "$TARGETS" in
+    all-four)
+      printf '%s\n' "${ALL_PACKAGES[@]}"
+      ;;
+    *)
+      printf '%s\n' "$TARGETS"
+      ;;
+  esac
+}
+
+expected_json_name() {
+  local package=$1
+  printf '%s.json\n' "${package##*/}"
+}
+
+validate_manifest() {
+  local manifest=$1
+  local results_dir=$2
+  local package status json_name extra
+  local expected
+  local -A seen=()
+  local row_count=0
+
+  [ -s "$manifest" ] || die 'results manifest is empty'
+
+  while IFS=$'\t' read -r package status json_name extra || [ -n "${package:-}" ]; do
+    [ -n "$package" ] || die 'manifest contains an empty package row'
+    [ -z "${extra:-}" ] || die "manifest row for $package has unexpected extra fields"
+    if [ -n "${seen[$package]:-}" ]; then
+      die "manifest contains duplicate package: $package"
+    fi
+    seen[$package]=1
+    row_count=$((row_count + 1))
+
+    case "$status" in
+      skipped|empty)
+        [ -z "${json_name:-}" ] || die "manifest row for $package is inconsistent: $status must not name a report"
+        if [ -e "$results_dir/$(expected_json_name "$package")" ]; then
+          die "manifest row for $package is inconsistent: report exists for $status"
+        fi
+        ;;
+      ran)
+        [ "$json_name" = "$(expected_json_name "$package")" ] \
+          || die "manifest row for $package is inconsistent: expected report $(expected_json_name "$package")"
+        [ -f "$results_dir/$json_name" ] || die "missing Gremlins JSON for $package"
+        ;;
+      *)
+        die "unknown manifest status for $package: $status"
+        ;;
+    esac
+  done <"$manifest"
+
+  [ "$row_count" -gt 0 ] || die 'results manifest is empty'
+
+  while IFS= read -r expected; do
+    [ -n "${seen[$expected]:-}" ] || die "manifest is missing requested package: $expected"
+    unset "seen[$expected]"
+  done < <(expected_packages)
+
+  if [ "${#seen[@]}" -ne 0 ]; then
+    die "manifest contains unexpected package: ${!seen[*]}"
+  fi
+}
+
 classify() {
   local results_dir=${MUTATION_TESTING_RESULTS_DIR:-}
   local manifest
@@ -277,6 +375,7 @@ classify() {
 
   manifest="$results_dir/manifest.tsv"
   [ -f "$manifest" ] || die 'results manifest is missing'
+  validate_manifest "$manifest" "$results_dir"
 
   append_summary '## Mutation-testing results'
   append_summary ''

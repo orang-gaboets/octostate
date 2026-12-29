@@ -186,6 +186,7 @@ jobs:
           bash -n .github/scripts/verify-trusted-main.test.sh
           bash -n .github/scripts/mutation-diff.sh
           bash -n .github/scripts/mutation-testing.sh
+          bash -n .github/scripts/mutation-isolate.sh
           bash -n .github/scripts/mutation-testing.test.sh
 
       - name: Run ShellCheck v0.11.0
@@ -208,6 +209,7 @@ jobs:
           .github/scripts/verify-trusted-main.test.sh
           .github/scripts/mutation-diff.sh
           .github/scripts/mutation-testing.sh
+          .github/scripts/mutation-isolate.sh
           .github/scripts/mutation-testing.test.sh
 
       - name: Test Git remote authentication helper

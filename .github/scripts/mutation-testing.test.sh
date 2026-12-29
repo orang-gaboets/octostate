@@ -116,9 +116,15 @@ git -C "$work_repo" remote add origin "$origin_repo"
 git -C "$work_repo" push -u origin main >/dev/null
 git -C "$origin_repo" symbolic-ref HEAD refs/heads/main
 
-git -C "$work_repo" checkout -b reviewed-pr >/dev/null
-reviewed_sha=$(commit_file "$work_repo" pkg/gitops/plan/plan.go reviewed)
-git -C "$work_repo" push -u origin reviewed-pr >/dev/null
+git -C "$work_repo" checkout -b unreviewed >/dev/null
+unreviewed_sha=$(commit_file "$work_repo" unreviewed.txt unreviewed)
+git -C "$work_repo" push -u origin unreviewed >/dev/null
+
+git -C "$work_repo" checkout main >/dev/null
+git -C "$work_repo" checkout -b historical-only >/dev/null
+historical_sha=$(commit_file "$work_repo" historical.txt historical)
+git -C "$work_repo" push origin historical-only >/dev/null
+git -C "$origin_repo" update-ref -d refs/heads/historical-only
 
 orphan_repo="$test_root/orphan"
 init_repo "$orphan_repo"
@@ -126,6 +132,7 @@ orphan_sha=$(commit_file "$orphan_repo" orphan.txt orphan)
 
 git clone "$origin_repo" "$clone_repo" >/dev/null
 git -C "$clone_repo" fetch origin '+refs/heads/*:refs/remotes/origin/*' >/dev/null
+git -C "$work_repo" push "$clone_repo" "$historical_sha":refs/tmp/historical >/dev/null
 git -C "$clone_repo" fetch "$orphan_repo" HEAD:refs/tmp/orphan >/dev/null
 
 run_verify() {
@@ -146,8 +153,23 @@ run_verify() {
 run_verify "$main_sha" "$main_sha" all-four
 assert_status main_history 0 "$last_status"
 
-run_verify "$reviewed_sha" "$main_sha" pkg/gitops/plan
-assert_status retained_branch_history 0 "$last_status"
+run_verify "$unreviewed_sha" "$main_sha" pkg/gitops/plan
+assert_status unauthorized_same_repo_branch 1 "$last_status"
+assert_contains 'not on trusted repository history' "$test_root/stderr"
+
+reviewed_allowlist="$test_root/reviewed-shas.txt"
+printf '%s\n' "$historical_sha" >"$reviewed_allowlist"
+set +e
+(
+  cd "$clone_repo"
+  MUTATION_TESTING_FETCH=0 \
+    MUTATION_TESTING_REVIEWED_SHAS_FILE="$reviewed_allowlist" \
+    TESTED_SHA="$historical_sha" BASE_SHA="$main_sha" TARGETS=pkg/gitops/plan \
+    bash "$script_dir/mutation-testing.sh" verify-revisions
+) >"$test_root/stdout" 2>"$test_root/stderr"
+last_status=$?
+set -e
+assert_status authorized_historical_sha 0 "$last_status"
 
 run_verify "$orphan_sha" "$main_sha" pkg/gitops/plan
 assert_status untrusted_fetchable_commit 1 "$last_status"
@@ -170,14 +192,14 @@ classify_dir="$test_root/classify"
 mkdir -p "$classify_dir"
 
 printf 'pkg/gitops/plan\tskipped\t\n' >"$classify_dir/manifest.tsv"
-run_cmd env MUTATION_TESTING_RESULTS_DIR="$classify_dir" \
+run_cmd env MUTATION_TESTING_RESULTS_DIR="$classify_dir" TARGETS=pkg/gitops/plan \
   bash "$script_dir/mutation-testing.sh" classify
 assert_status empty_skipped 0 "$last_status"
 assert_contains 'empty run, no mutation-testing evidence' "$test_root/stdout"
 assert_contains '::notice::empty run, no mutation-testing evidence' "$test_root/stdout"
 
 printf 'pkg/gitops/plan\tempty\t\n' >"$classify_dir/manifest.tsv"
-run_cmd env MUTATION_TESTING_RESULTS_DIR="$classify_dir" \
+run_cmd env MUTATION_TESTING_RESULTS_DIR="$classify_dir" TARGETS=pkg/gitops/plan \
   bash "$script_dir/mutation-testing.sh" classify
 assert_status empty_no_mutants 0 "$last_status"
 assert_contains 'empty run, no mutation-testing evidence' "$test_root/stdout"
@@ -198,7 +220,7 @@ write_report "$classify_dir/plan.json" '{
   ]
 }'
 printf 'pkg/gitops/plan\tran\tplan.json\n' >"$classify_dir/manifest.tsv"
-run_cmd env MUTATION_TESTING_RESULTS_DIR="$classify_dir" \
+run_cmd env MUTATION_TESTING_RESULTS_DIR="$classify_dir" TARGETS=pkg/gitops/plan \
   bash "$script_dir/mutation-testing.sh" classify
 assert_status nonempty_run 0 "$last_status"
 assert_contains 'Process-level KILLED' "$test_root/stdout"
@@ -210,23 +232,80 @@ assert_not_contains '::error::' "$test_root/stdout"
 
 printf 'pkg/gitops/plan\tran\tplan.json\n' >"$classify_dir/manifest.tsv"
 printf 'not-json\n' >"$classify_dir/plan.json"
-run_cmd env MUTATION_TESTING_RESULTS_DIR="$classify_dir" \
+run_cmd env MUTATION_TESTING_RESULTS_DIR="$classify_dir" TARGETS=pkg/gitops/plan \
   bash "$script_dir/mutation-testing.sh" classify
 assert_status malformed_json 1 "$last_status"
 assert_contains 'malformed Gremlins JSON' "$test_root/stderr"
 
 printf 'pkg/gitops/plan\tran\tplan.json\n' >"$classify_dir/manifest.tsv"
 rm -f "$classify_dir/plan.json"
-run_cmd env MUTATION_TESTING_RESULTS_DIR="$classify_dir" \
+run_cmd env MUTATION_TESTING_RESULTS_DIR="$classify_dir" TARGETS=pkg/gitops/plan \
   bash "$script_dir/mutation-testing.sh" classify
 assert_status missing_json 1 "$last_status"
 assert_contains 'missing Gremlins JSON' "$test_root/stderr"
 
 rm -f "$classify_dir/manifest.tsv"
-run_cmd env MUTATION_TESTING_RESULTS_DIR="$classify_dir" \
+run_cmd env MUTATION_TESTING_RESULTS_DIR="$classify_dir" TARGETS=pkg/gitops/plan \
   bash "$script_dir/mutation-testing.sh" classify
 assert_status missing_manifest 1 "$last_status"
 assert_contains 'results manifest is missing' "$test_root/stderr"
+
+write_report "$classify_dir/plan.json" '{
+  "go_module": "github.com/orang-gaboets/octostate",
+  "files": [
+    {
+      "file_name": "plan.go",
+      "mutations": [
+        {"line": 10, "column": 2, "type": "CONDITIONALS_NEGATION", "status": "UNKNOWN"}
+      ]
+    }
+  ]
+}'
+printf 'pkg/gitops/plan\tran\tplan.json\n' >"$classify_dir/manifest.tsv"
+run_cmd env MUTATION_TESTING_RESULTS_DIR="$classify_dir" TARGETS=pkg/gitops/plan \
+  bash "$script_dir/mutation-testing.sh" classify
+assert_status unknown_status 1 "$last_status"
+assert_contains 'malformed Gremlins JSON' "$test_root/stderr"
+assert_not_contains 'empty run, no mutation-testing evidence' "$test_root/stdout"
+
+: >"$classify_dir/manifest.tsv"
+run_cmd env MUTATION_TESTING_RESULTS_DIR="$classify_dir" TARGETS=pkg/gitops/plan \
+  bash "$script_dir/mutation-testing.sh" classify
+assert_status empty_manifest 1 "$last_status"
+assert_not_contains 'empty run, no mutation-testing evidence' "$test_root/stdout"
+
+write_report "$classify_dir/plan.json" '{
+  "go_module": "github.com/orang-gaboets/octostate",
+  "files": [
+    {
+      "file_name": "plan.go",
+      "mutations": [
+        {"line": 10, "column": 2, "type": "CONDITIONALS_NEGATION", "status": "KILLED"}
+      ]
+    }
+  ]
+}'
+write_report "$classify_dir/diff.json" '{
+  "go_module": "github.com/orang-gaboets/octostate",
+  "files": [
+    {
+      "file_name": "diff.go",
+      "mutations": [
+        {"line": 4, "column": 1, "type": "CONDITIONALS_BOUNDARY", "status": "LIVED"}
+      ]
+    }
+  ]
+}'
+printf 'pkg/gitops/plan\tran\tplan.json\n' >"$classify_dir/manifest.tsv"
+run_cmd env MUTATION_TESTING_RESULTS_DIR="$classify_dir" TARGETS=all-four \
+  bash "$script_dir/mutation-testing.sh" classify
+assert_status partial_manifest 1 "$last_status"
+assert_not_contains 'Non-empty mutation run' "$test_root/stdout"
+
+printf 'pkg/gitops/plan\tran\tplan.json\npkg/gitops/plan\tran\tplan.json\n' >"$classify_dir/manifest.tsv"
+run_cmd env MUTATION_TESTING_RESULTS_DIR="$classify_dir" TARGETS=pkg/gitops/plan \
+  bash "$script_dir/mutation-testing.sh" classify
+assert_status duplicate_manifest_rows 1 "$last_status"
 
 run_cmd bash "$script_dir/mutation-testing.sh" record-incomplete 'mutation phase exceeded the 15-minute cap'
 assert_status timeout_incomplete 1 "$last_status"
@@ -396,6 +475,8 @@ required = [
     "GOPROXY=off",
     "retention-days: 14",
     "ubuntu-latest",
+    "cache: false",
+    "mutation-isolate.sh",
 ]
 for item in required:
     if item not in text:
@@ -422,5 +503,12 @@ for line in text.splitlines():
             raise SystemExit(f"workflow interpolates expressions inside run: {line}")
 print("workflow contract checks passed")
 PY
+
+if ! sudo -n true >/dev/null 2>&1; then
+  fail 'passwordless sudo is required for the isolation boundary check'
+fi
+run_cmd bash "$script_dir/mutation-isolate.sh" check-boundary
+assert_status isolation_boundary 0 "$last_status"
+assert_contains 'mutation isolation boundary check passed' "$test_root/stdout"
 
 echo "mutation-testing tests passed"

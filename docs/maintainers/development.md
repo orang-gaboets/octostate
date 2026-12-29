@@ -270,8 +270,8 @@ Dispatch inputs:
 - `targets`: one of `pkg/gitops/plan`, `pkg/gitops/diff`, `pkg/gitops/apply`,
   `internal/teamorigin`, or `all-four`.
 
-Example controlled experiment inputs from #375, using the retained #373 branch
-history rather than the later squash commit on `main`:
+Example controlled experiment inputs from #375, using the explicitly reviewed
+#373 control SHAs rather than the later squash commit on `main`:
 
 ```text
 tested_sha=71e9ff5b4627fab5a9691bc3dd6b076ffa7ea8c7
@@ -317,25 +317,32 @@ Trust boundary:
 
 - Dispatch is accepted only from `refs/heads/main`, and the workflow verifies
   that the checked-out workflow commit is on trusted `main`.
-- `tested_sha` and `base_sha` must resolve to commits on trusted repository
-  history: reachable from `origin/main` or from a currently retained
-  same-repository branch. A commit that GitHub can serve by SHA is not enough.
-- Fork pull-request commits, deleted-branch objects that are no longer
-  reachable from retained refs, and arbitrary unreviewed SHAs are rejected
-  before any Go code runs.
+- Commit reachability is checked first: both SHAs must resolve to commit
+  objects from this repository. Fetchability alone is not authorization.
+- By default, `tested_sha` and `base_sha` must be reachable from trusted
+  `origin/main`. Same-repository feature branches are not treated as reviewed
+  history.
+- The only exceptional historical revisions currently authorized are the two
+  #373 control commits listed in
+  [`.github/mutation-testing-reviewed-shas.txt`](../../.github/mutation-testing-reviewed-shas.txt):
+  `71e9ff5b4627fab5a9691bc3dd6b076ffa7ea8c7` and
+  `bab6ff7ce9310d2a4e69dace59d9c286bebf4025`.
 - Permissions are `contents: read`. The workflow uses no secrets, does not
-  persist checkout credentials, and pins every Action by commit SHA. Baseline
-  and mutation phases unset `OCTOSTATE_GITHUB_TOKEN`, `GH_TOKEN`, and
-  `GITHUB_TOKEN` and set `GOPROXY=off`.
-- Tested code runs from a separate checkout and cannot rewrite the trusted
-  workflow scripts. Results are written outside the tested tree.
+  persist checkout credentials, pins every Action by commit SHA, and disables
+  the shared Go cache for this job. Baseline and mutation phases run as an
+  unprivileged user with `GOPROXY=off`. Trusted scripts, the Gremlins binary,
+  and the protected results directory are not writable by that user. After
+  the phase, leftover processes for that user are killed and scratch results
+  are copied into the protected directory for classification.
 
-Residual limitations: unsetting token variables does not sandbox the process
-or block network access; `GOPROXY=off` only prevents module downloads; a
-retained feature branch is treated as trusted repository history even if a
-later review changes that branch; squash-merged pull-request commits remain
-runnable only while some retained branch or `main` can still reach them; and
-Gremlins still reports process outcomes rather than assertion-level proof.
+Residual limitations: the unprivileged user is a filesystem permission
+boundary, not a virtual machine or network sandbox; tested code can still
+read world-readable files; `GOPROXY=off` only prevents module downloads;
+the runner user and workflow steps still have sudo; scratch results written
+by the tested context remain untrusted input and are accepted only after
+copying regular files and validating the manifest and reports; adding another
+historical SHA requires a reviewed allowlist change; and Gremlins still
+reports process outcomes rather than assertion-level proof.
 
 ## Optional local planner fuzzing
 

@@ -88,12 +88,7 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: tested/go.mod
-          cache: true
-          cache-dependency-path: tested/go.sum
-
-      - name: Cache tested-revision modules
-        working-directory: tested
-        run: go mod download
+          cache: false
 
       - name: Install pinned Gremlins
         id: tools
@@ -116,6 +111,26 @@ jobs:
             echo "go_version=$(go env GOVERSION)"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Prepare isolation boundary
+        env:
+          MUTATION_ISOLATE_TRUSTED: ${{ github.workspace }}/trusted
+          MUTATION_ISOLATE_TESTED: ${{ github.workspace }}/tested
+          MUTATION_ISOLATE_TOOL: ${{ runner.temp }}/gremlins
+          MUTATION_ISOLATE_SCRATCH: ${{ runner.temp }}/mutation-scratch
+          MUTATION_ISOLATE_PROTECTED: ${{ runner.temp }}/mutation-results
+          MUTATION_ISOLATE_WORK: ${{ runner.temp }}/mutation-work
+        run: bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-isolate.sh" prepare
+
+      - name: Download tested-revision modules
+        env:
+          MUTATION_ISOLATE_WORK: ${{ runner.temp }}/mutation-work
+          GOPROXY: https://proxy.golang.org,direct
+          GONOPROXY: none
+        run: |
+          set -euo pipefail
+          bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-isolate.sh" \
+            run go -C "${GITHUB_WORKSPACE}/tested" mod download
+
       - name: Record provenance
         working-directory: trusted
         env:
@@ -128,13 +143,17 @@ jobs:
         run: .github/scripts/mutation-testing.sh write-provenance
 
       - name: Run offline baseline tests
-        working-directory: tested
+        env:
+          MUTATION_ISOLATE_WORK: ${{ runner.temp }}/mutation-work
+          GOPROXY: 'off'
+          GONOPROXY: none
         run: |
           set -euo pipefail
-          unset OCTOSTATE_GITHUB_TOKEN GH_TOKEN GITHUB_TOKEN
-          env -u OCTOSTATE_GITHUB_TOKEN -u GH_TOKEN -u GITHUB_TOKEN \
-            GOPROXY=off GONOPROXY=none \
-            go test -count=1 ./pkg/gitops/plan ./pkg/gitops/diff ./pkg/gitops/apply ./internal/teamorigin
+          # Baseline tests run with GOPROXY=off after the isolated module download.
+          bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-isolate.sh" \
+            run go -C "${GITHUB_WORKSPACE}/tested" test -count=1 \
+            ./pkg/gitops/plan ./pkg/gitops/diff ./pkg/gitops/apply ./internal/teamorigin
+          bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-isolate.sh" cleanup
 
       - name: Run bounded mutation phase
         id: mutate
@@ -142,25 +161,32 @@ jobs:
           MUTATION_DIFF_REPO: ${{ github.workspace }}/tested
           MUTATION_DIFF_TARGETS: ${{ steps.inputs.outputs.targets }}
           MUTATION_DIFF_GREMLINS_BIN: ${{ steps.tools.outputs.bin }}
-          MUTATION_DIFF_RESULTS_DIR: ${{ runner.temp }}/mutation-results
+          MUTATION_DIFF_RESULTS_DIR: ${{ runner.temp }}/mutation-scratch
           MUTATION_DIFF_SKIP_BASELINE: '1'
+          MUTATION_ISOLATE_WORK: ${{ runner.temp }}/mutation-work
+          MUTATION_ISOLATE_SCRATCH: ${{ runner.temp }}/mutation-scratch
+          MUTATION_ISOLATE_PROTECTED: ${{ runner.temp }}/mutation-results
           BASE_SHA: ${{ steps.inputs.outputs.base_sha }}
+          GOPROXY: 'off'
+          GONOPROXY: none
         run: |
           set -euo pipefail
-          unset OCTOSTATE_GITHUB_TOKEN GH_TOKEN GITHUB_TOKEN
           mkdir -p "$MUTATION_DIFF_RESULTS_DIR"
           set +e
-          timeout 15m bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-diff.sh" "$BASE_SHA"
+          timeout 15m bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-isolate.sh" \
+            run bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-diff.sh" "$BASE_SHA"
           status=$?
           set -e
+          bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-isolate.sh" cleanup
+          bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-isolate.sh" collect
           echo "status=$status" >> "$GITHUB_OUTPUT"
           if [ "$status" -eq 124 ]; then
-            MUTATION_TESTING_RESULTS_DIR="$MUTATION_DIFF_RESULTS_DIR" \
+            MUTATION_TESTING_RESULTS_DIR="$MUTATION_ISOLATE_PROTECTED" \
               bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-testing.sh" \
               record-incomplete 'mutation phase exceeded the 15-minute cap'
           fi
           if [ "$status" -ne 0 ]; then
-            MUTATION_TESTING_RESULTS_DIR="$MUTATION_DIFF_RESULTS_DIR" \
+            MUTATION_TESTING_RESULTS_DIR="$MUTATION_ISOLATE_PROTECTED" \
               bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-testing.sh" \
               record-incomplete "mutation tool or setup failed with status $status"
           fi
@@ -169,6 +195,7 @@ jobs:
         working-directory: trusted
         env:
           MUTATION_TESTING_RESULTS_DIR: ${{ runner.temp }}/mutation-results
+          TARGETS: ${{ steps.inputs.outputs.targets }}
         run: .github/scripts/mutation-testing.sh classify
 
       - name: Upload raw Gremlins JSON
