@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +48,7 @@ func TestGetTeamCmdOmitsUnsafeGitHubDiagnostics(t *testing.T) {
 				Rate: gh.Rate{Reset: gh.Timestamp{Time: reset}},
 				Response: &http.Response{
 					StatusCode: http.StatusForbidden,
+					Header:     http.Header{"X-Ratelimit-Reset": []string{strconv.FormatInt(reset.Unix(), 10)}},
 					Body:       io.NopCloser(strings.NewReader(`{"message":"` + cliDiagnosticMarker + `"}`)),
 					Request:    &http.Request{Method: http.MethodGet, URL: requestURL},
 				},
@@ -59,6 +61,7 @@ func TestGetTeamCmdOmitsUnsafeGitHubDiagnostics(t *testing.T) {
 			err: &gh.AbuseRateLimitError{
 				Response: &http.Response{
 					StatusCode: http.StatusForbidden,
+					Header:     http.Header{"Retry-After": []string{"45"}},
 					Body:       io.NopCloser(strings.NewReader(cliDiagnosticMarker)),
 					Request:    &http.Request{Method: http.MethodGet, URL: requestURL},
 				},

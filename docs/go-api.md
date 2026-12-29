@@ -259,13 +259,16 @@ credentials, authorization headers, response bodies, and unreviewed upstream
 text.
 
 Primary rate-limit errors report `primary rate limit exceeded`, the status when
-one is present, and the reset time when `Rate.Reset` is a valid timestamp.
-Otherwise they report `reset time unavailable`. Secondary rate-limit errors
-report `retry after` only when `RetryAfter` is a positive duration; missing,
-zero, or otherwise unusable retry timing is reported as
-`retry timing unavailable`. SDK local cooldown errors keep that classification
-and add `local cooldown, request not sent`. These diagnostics do not promise
-that a later request will succeed.
+one is present, and the reset time when the `X-RateLimit-Reset` header is a
+positive Unix timestamp that formats as RFC 3339. Otherwise they report
+`reset time unavailable`. Secondary rate-limit errors report `retry after`
+only when the SDK-selected `Retry-After` or `X-RateLimit-Reset` header is a
+positive, non-overflowing value. Missing, malformed, negative, or overflowing
+timing is reported as `retry timing unavailable`. SDK local cooldown errors
+are identified from the synthetic response the pinned client builds, not from
+the response message, and they keep valid cached timing when the original
+headers are absent. These diagnostics do not promise that a later request will
+succeed.
 
 Transport failures report `network request failed` or
 `network request timed out`. GitHub App installation-token mint failures report

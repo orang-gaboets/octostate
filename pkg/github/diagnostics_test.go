@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -39,7 +40,7 @@ func TestWrapErrorRateLimitDiagnosticsOmitUnsafeText(t *testing.T) {
 			name: "primary_with_reset",
 			err: &gh.RateLimitError{
 				Rate:     gh.Rate{Reset: gh.Timestamp{Time: reset}},
-				Response: diagnosticResponse(http.StatusForbidden, requestURL, `{"message":"`+diagnosticMarker+`"}`),
+				Response: diagnosticResponseWithHeader(http.StatusForbidden, requestURL, `{"message":"`+diagnosticMarker+`"}`, "X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10)),
 				Message:  diagnosticMarker,
 			},
 			want: "failed to list teams: primary rate limit exceeded; status 403 Forbidden; reset 2026-12-28T18:00:00Z",
@@ -56,15 +57,24 @@ func TestWrapErrorRateLimitDiagnosticsOmitUnsafeText(t *testing.T) {
 			name: "primary_local_cooldown",
 			err: &gh.RateLimitError{
 				Rate:     gh.Rate{Limit: 5000, Remaining: 0, Reset: gh.Timestamp{Time: reset}},
-				Response: diagnosticResponse(http.StatusForbidden, requestURL, ""),
+				Response: sdkCooldownResponse(requestURL),
 				Message:  "API rate limit of 5000 still exceeded until " + reset.String() + ", not making remote request.",
 			},
 			want: "failed to list teams: primary rate limit exceeded; status 403 Forbidden; reset 2026-12-28T18:00:00Z; local cooldown, request not sent",
 		},
 		{
+			name: "primary_remote_marker_is_not_cooldown",
+			err: &gh.RateLimitError{
+				Rate:     gh.Rate{Reset: gh.Timestamp{Time: reset}},
+				Response: diagnosticResponseWithHeader(http.StatusForbidden, requestURL, `{"message":"not making remote request"}`, "X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10)),
+				Message:  "not making remote request",
+			},
+			want: "failed to list teams: primary rate limit exceeded; status 403 Forbidden; reset 2026-12-28T18:00:00Z",
+		},
+		{
 			name: "secondary_with_retry_after",
 			err: &gh.AbuseRateLimitError{
-				Response:   diagnosticResponse(http.StatusForbidden, requestURL, diagnosticMarker),
+				Response:   diagnosticResponseWithHeader(http.StatusForbidden, requestURL, diagnosticMarker, "Retry-After", "90"),
 				Message:    diagnosticMarker,
 				RetryAfter: &retryAfter,
 			},
@@ -90,7 +100,7 @@ func TestWrapErrorRateLimitDiagnosticsOmitUnsafeText(t *testing.T) {
 		{
 			name: "secondary_local_cooldown",
 			err: &gh.AbuseRateLimitError{
-				Response:   diagnosticResponse(http.StatusForbidden, requestURL, ""),
+				Response:   sdkCooldownResponse(requestURL),
 				Message:    "API secondary rate limit exceeded until " + reset.String() + ", not making remote request.",
 				RetryAfter: &retryAfter,
 			},
@@ -274,6 +284,246 @@ func TestWrapErrorSDKRateLimitAndCooldownFromHTTP(t *testing.T) {
 	assertOmitsMarker(t, cooldown.Error())
 }
 
+func TestWrapErrorRemoteRateLimitMarkerIsNotLocalCooldown(t *testing.T) {
+	reset := time.Now().Add(30 * time.Minute).UTC().Truncate(time.Second)
+	tests := []struct {
+		name    string
+		handler http.HandlerFunc
+		want    string
+	}{
+		{
+			name: "primary",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("X-RateLimit-Limit", "5000")
+				w.Header().Set("X-RateLimit-Remaining", "0")
+				w.Header().Set("X-RateLimit-Reset", fmt.Sprintf("%d", reset.Unix()))
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"message":"API rate limit exceeded, not making remote request"}`)
+			},
+			want: "primary rate limit exceeded",
+		},
+		{
+			name: "secondary",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Retry-After", "60")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"message":"secondary limit, not making remote request","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits"}`)
+			},
+			want: "secondary rate limit exceeded",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var hits int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits++
+				tt.handler(w, r)
+			}))
+			t.Cleanup(server.Close)
+
+			client := githubClientForServer(t, server)
+			_, _, err := client.Teams.ListTeams(context.Background(), "o", nil)
+			wrapped := WrapError(err, "failed to list teams for organization o")
+			if hits != 1 {
+				t.Fatalf("first request hits = %d, want 1", hits)
+			}
+			if !strings.Contains(wrapped.Error(), tt.want) {
+				t.Fatalf("first response diagnostic = %q, want %q", wrapped.Error(), tt.want)
+			}
+			if strings.Contains(wrapped.Error(), "local cooldown") || strings.Contains(wrapped.Error(), "request not sent") {
+				t.Fatalf("remote rate limit reported as local cooldown: %q", wrapped.Error())
+			}
+		})
+	}
+}
+
+func TestWrapErrorSDKCooldownIdentifiedWithoutExtraRequest(t *testing.T) {
+	reset := time.Now().Add(30 * time.Minute).UTC().Truncate(time.Second)
+	tests := []struct {
+		name    string
+		handler http.HandlerFunc
+	}{
+		{
+			name: "primary",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("X-RateLimit-Limit", "5000")
+				w.Header().Set("X-RateLimit-Remaining", "0")
+				w.Header().Set("X-RateLimit-Reset", fmt.Sprintf("%d", reset.Unix()))
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"message":"API rate limit exceeded"}`)
+			},
+		},
+		{
+			name: "secondary",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Retry-After", "60")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"message":"secondary limit","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits"}`)
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var hits int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits++
+				tt.handler(w, r)
+			}))
+			t.Cleanup(server.Close)
+
+			client := githubClientForServer(t, server)
+			_, _, first := client.Teams.ListTeams(context.Background(), "o", nil)
+			firstWrapped := WrapError(first, "failed to list teams for organization o")
+			if strings.Contains(firstWrapped.Error(), "local cooldown") {
+				t.Fatalf("first response reported as local cooldown: %q", firstWrapped.Error())
+			}
+
+			_, _, second := client.Teams.ListTeams(context.Background(), "o", nil)
+			cooldown := WrapError(second, "failed to list teams for organization o")
+			if hits != 1 {
+				t.Fatalf("genuine cooldown sent another request: hits=%d", hits)
+			}
+			if !strings.Contains(cooldown.Error(), "local cooldown, request not sent") {
+				t.Fatalf("cooldown diagnostic = %q", cooldown.Error())
+			}
+			if tt.name == "primary" && !strings.Contains(cooldown.Error(), "reset "+reset.Format(time.RFC3339)) {
+				t.Fatalf("primary cooldown omitted valid reset: %q", cooldown.Error())
+			}
+			if tt.name == "secondary" && !strings.Contains(cooldown.Error(), "retry after") {
+				t.Fatalf("secondary cooldown omitted valid retry timing: %q", cooldown.Error())
+			}
+		})
+	}
+}
+
+func TestWrapErrorRateLimitTimingRejectsUnreliableHeaders(t *testing.T) {
+	validReset := time.Now().Add(30 * time.Minute).UTC().Truncate(time.Second)
+	tests := []struct {
+		name    string
+		handler http.HandlerFunc
+		want    string
+	}{
+		{
+			name: "primary_valid_reset",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("X-RateLimit-Remaining", "0")
+				w.Header().Set("X-RateLimit-Reset", fmt.Sprintf("%d", validReset.Unix()))
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"message":"primary"}`)
+			},
+			want: "failed to list teams for organization o: primary rate limit exceeded; status 403 Forbidden; reset " + validReset.Format(time.RFC3339),
+		},
+		{
+			name: "primary_negative_reset",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("X-RateLimit-Remaining", "0")
+				w.Header().Set("X-RateLimit-Reset", "-1")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"message":"primary"}`)
+			},
+			want: "failed to list teams for organization o: primary rate limit exceeded; status 403 Forbidden; reset time unavailable",
+		},
+		{
+			name: "primary_malformed_reset",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("X-RateLimit-Remaining", "0")
+				w.Header().Set("X-RateLimit-Reset", "not-a-timestamp")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"message":"primary"}`)
+			},
+			want: "failed to list teams for organization o: primary rate limit exceeded; status 403 Forbidden; reset time unavailable",
+		},
+		{
+			name: "primary_unrepresentable_reset",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("X-RateLimit-Remaining", "0")
+				w.Header().Set("X-RateLimit-Reset", "253402300800")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"message":"primary"}`)
+			},
+			want: "failed to list teams for organization o: primary rate limit exceeded; status 403 Forbidden; reset time unavailable",
+		},
+		{
+			name: "secondary_valid_retry_after",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Retry-After", "60")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"message":"secondary","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits"}`)
+			},
+			want: "failed to list teams for organization o: secondary rate limit exceeded; status 403 Forbidden; retry after 1m0s",
+		},
+		{
+			name: "secondary_negative_retry_after",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Retry-After", "-1")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"message":"secondary","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits"}`)
+			},
+			want: "failed to list teams for organization o: secondary rate limit exceeded; status 403 Forbidden; retry timing unavailable",
+		},
+		{
+			name: "secondary_malformed_retry_after",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Retry-After", "soon")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"message":"secondary","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits"}`)
+			},
+			want: "failed to list teams for organization o: secondary rate limit exceeded; status 403 Forbidden; retry timing unavailable",
+		},
+		{
+			name: "secondary_overflow_retry_after",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Retry-After", "-9223372037")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"message":"secondary","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits"}`)
+			},
+			want: "failed to list teams for organization o: secondary rate limit exceeded; status 403 Forbidden; retry timing unavailable",
+		},
+		{
+			name: "secondary_negative_reset_fallback",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("X-RateLimit-Reset", "-1")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"message":"secondary","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits"}`)
+			},
+			want: "failed to list teams for organization o: secondary rate limit exceeded; status 403 Forbidden; retry timing unavailable",
+		},
+		{
+			name: "secondary_malformed_reset_fallback",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("X-RateLimit-Reset", "later")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"message":"secondary","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits"}`)
+			},
+			want: "failed to list teams for organization o: secondary rate limit exceeded; status 403 Forbidden; retry timing unavailable",
+		},
+		{
+			name: "secondary_unrepresentable_reset_fallback",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("X-RateLimit-Reset", "253402300800")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"message":"secondary","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits"}`)
+			},
+			want: "failed to list teams for organization o: secondary rate limit exceeded; status 403 Forbidden; retry timing unavailable",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(tt.handler)
+			t.Cleanup(server.Close)
+			client := githubClientForServer(t, server)
+			_, _, err := client.Teams.ListTeams(context.Background(), "o", nil)
+			wrapped := WrapError(err, "failed to list teams for organization o")
+			if wrapped.Error() != tt.want {
+				t.Fatalf("got %q, want %q", wrapped.Error(), tt.want)
+			}
+		})
+	}
+}
+
 func TestWrapErrorSDKSecondaryRateLimitWithoutTiming(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
@@ -368,10 +618,27 @@ func TestWrapErrorAppMintFailureOmitsURLAndBody(t *testing.T) {
 }
 
 func diagnosticResponse(status int, requestURL *url.URL, body string) *http.Response {
+	return diagnosticResponseWithHeader(status, requestURL, body, "Authorization", "Bearer "+diagnosticMarker)
+}
+
+func diagnosticResponseWithHeader(status int, requestURL *url.URL, body, key, value string) *http.Response {
 	return &http.Response{
-		StatusCode: status,
-		Body:       io.NopCloser(strings.NewReader(body)),
-		Header:     http.Header{"Authorization": []string{"Bearer " + diagnosticMarker}},
+		Status:        strconv.Itoa(status) + " " + http.StatusText(status),
+		StatusCode:    status,
+		Proto:         "HTTP/1.1",
+		Body:          io.NopCloser(strings.NewReader(body)),
+		ContentLength: int64(len(body)),
+		Header:        http.Header{http.CanonicalHeaderKey(key): []string{value}},
+		Request:       &http.Request{Method: http.MethodGet, URL: requestURL},
+	}
+}
+
+func sdkCooldownResponse(requestURL *url.URL) *http.Response {
+	return &http.Response{
+		Status:     http.StatusText(http.StatusForbidden),
+		StatusCode: http.StatusForbidden,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader("")),
 		Request:    &http.Request{Method: http.MethodGet, URL: requestURL},
 	}
 }
