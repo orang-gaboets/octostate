@@ -32,6 +32,17 @@ permissions:
 jobs:
   release-please:
     runs-on: ubuntu-latest
+    # The release App key lives in this environment, which only main may use.
+    environment: release
+    # Job-level permissions replace the workflow defaults. id-token and
+    # attestations are needed only for build provenance, but GitHub grants
+    # them to the whole job.
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      id-token: write
+      attestations: write
     steps:
       - name: Validate retry inputs
         if: github.event_name == 'workflow_dispatch'
@@ -42,11 +53,11 @@ jobs:
           DISPATCH_REF: ${{ github.ref }}
         run: |
           set -euo pipefail
+          [[ "${DISPATCH_REF}" == 'refs/heads/main' ]] || {
+            echo 'workflow_dispatch can only run from main' >&2
+            exit 1
+          }
           if [[ "${VERIFY_GIT_AUTH}" == 'true' ]]; then
-            [[ "${DISPATCH_REF}" == 'refs/heads/main' ]] || {
-              echo 'verify_git_auth can only run from main' >&2
-              exit 1
-            }
             [[ -z "${RETRY_TAG}" && -z "${RETRY_COMMIT}" ]] || {
               echo 'verify_git_auth cannot be combined with release retry inputs' >&2
               exit 1
@@ -88,8 +99,138 @@ jobs:
           CREATED_COMMIT: ${{ steps.release-please.outputs.sha }}
           RETRY_TAG: ${{ inputs.release_tag }}
           RETRY_COMMIT: ${{ inputs.release_commit }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          WORKFLOW_REF: ${{ github.ref }}
+          WORKFLOW_COMMIT: ${{ github.sha }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          recover_existing_draft() {
+            local manifest version expected_tag releases match_count release_id
+            local release ref_json object_type object_sha peeled
+
+            [[ "${WORKFLOW_COMMIT}" =~ ^[0-9a-f]{40}$ ]] || {
+              echo 'workflow commit is not a 40-character SHA' >&2
+              exit 1
+            }
+            manifest=$(gh api -H 'Accept: application/vnd.github.raw' \
+              "repos/${GITHUB_REPOSITORY}/contents/.release-please-manifest.json?ref=${WORKFLOW_COMMIT}") || {
+              echo 'could not read the release manifest at the workflow commit' >&2
+              exit 1
+            }
+            version=$(jq -er '
+              if type == "object" and (.["."] | type == "string") then .["."]
+              else error("invalid release manifest") end
+            ' <<<"${manifest}") || {
+              echo 'release manifest at the workflow commit is invalid' >&2
+              exit 1
+            }
+            [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+              echo 'release manifest version is not a supported release version' >&2
+              exit 1
+            }
+            expected_tag="v${version}"
+
+            releases=$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100") || {
+              echo 'could not list releases while checking for a recoverable draft' >&2
+              exit 1
+            }
+            match_count=$(jq -er --arg tag "${expected_tag}" '
+              if type == "array" and all(.[]; type == "array") then . else error("invalid release pages") end |
+              if all(.[][]; type == "object" and (.tag_name | type == "string" and length > 0)) then .
+              else error("invalid release records") end |
+              [ .[][] | select(.tag_name == $tag) ] | length
+            ' <<<"${releases}") || {
+              echo 'release listing returned an unexpected payload' >&2
+              exit 1
+            }
+            if [[ "${match_count}" -eq 0 ]]; then
+              return 0
+            fi
+            [[ "${match_count}" -eq 1 ]] || {
+              echo 'expected exactly one release matching the manifest tag' >&2
+              exit 1
+            }
+
+            release_id=$(jq -er --arg tag "${expected_tag}" '
+              [ .[][] | select(.tag_name == $tag) ] |
+              if (.[0].id | type == "number" and . > 0 and . == floor) then .[0].id
+              else error("matching release id is invalid") end
+            ' <<<"${releases}") || {
+              echo 'matching release id is invalid' >&2
+              exit 1
+            }
+
+            ref_json=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${expected_tag}") || {
+              echo "release tag ${expected_tag} is missing or unreadable while a matching release exists" >&2
+              exit 1
+            }
+            object_type=$(jq -er '.object.type | select(type == "string")' <<<"${ref_json}") || {
+              echo 'release tag ref returned an unexpected payload' >&2
+              exit 1
+            }
+            object_sha=$(jq -er '.object.sha | select(type == "string")' <<<"${ref_json}") || {
+              echo 'release tag ref returned an unexpected payload' >&2
+              exit 1
+            }
+            if [[ "${object_type}" == 'tag' ]]; then
+              [[ "${object_sha}" =~ ^[0-9a-f]{40}$ ]] || {
+                echo 'annotated release tag object is not a 40-character SHA' >&2
+                exit 1
+              }
+              ref_json=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${object_sha}") || {
+                echo 'could not peel the annotated release tag' >&2
+                exit 1
+              }
+              object_type=$(jq -er '.object.type | select(type == "string")' <<<"${ref_json}") || {
+                echo 'annotated release tag returned an unexpected payload' >&2
+                exit 1
+              }
+              object_sha=$(jq -er '.object.sha | select(type == "string")' <<<"${ref_json}") || {
+                echo 'annotated release tag returned an unexpected payload' >&2
+                exit 1
+              }
+            fi
+            peeled="${object_sha}"
+            [[ "${object_type}" == 'commit' && "${peeled}" =~ ^[0-9a-f]{40}$ ]] || {
+              echo 'release tag does not resolve to a commit' >&2
+              exit 1
+            }
+
+            release=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${release_id}") || {
+              echo 'could not re-read the matching release' >&2
+              exit 1
+            }
+            jq -e --arg tag "${expected_tag}" --argjson id "${release_id}" \
+              '.id == $id and .tag_name == $tag and (.draft == true or .draft == false)' \
+              <<<"${release}" >/dev/null || {
+              echo 'matching release identity changed or returned an unexpected payload' >&2
+              exit 1
+            }
+            draft=$(jq -r '.draft | if type == "boolean" then tostring else error("invalid draft state") end' <<<"${release}") || {
+              echo 'matching release identity changed or returned an unexpected payload' >&2
+              exit 1
+            }
+
+            # Later main commits keep the same manifest version. A published
+            # release whose tag belongs to another commit is not this run.
+            if [[ "${peeled}" != "${WORKFLOW_COMMIT}" ]]; then
+              [[ "${draft}" == 'false' ]] || {
+                echo "release tag ${expected_tag} does not target workflow commit ${WORKFLOW_COMMIT}" >&2
+                exit 1
+              }
+              return 0
+            fi
+            [[ "${draft}" == 'true' ]] || {
+              echo 'matching release is already published' >&2
+              exit 1
+            }
+
+            tag="${expected_tag}"
+            commit="${peeled}"
+          }
+
           tag=''
           commit=''
           if [[ -n "${CREATED_TAG}" ]]; then
@@ -102,6 +243,12 @@ jobs:
           elif [[ -n "${RETRY_TAG}" ]]; then
             tag="${RETRY_TAG}"
             commit="${RETRY_COMMIT}"
+          elif [[ "${EVENT_NAME}" == 'push' && "${WORKFLOW_REF}" == 'refs/heads/main' &&
+                  "${RUN_ATTEMPT}" =~ ^[0-9]+$ && "${RUN_ATTEMPT}" -gt 1 ]]; then
+            # A push rerun keeps the original github.sha. Recover only the
+            # unpublished draft that belongs to that commit; every other
+            # leftover state fails closed or stays a no-op.
+            recover_existing_draft
           fi
           if [[ -n "${tag}" ]]; then
             [[ -n "${commit}" ]] || { echo 'release retry requires release_commit' >&2; exit 1; }
@@ -113,6 +260,21 @@ jobs:
           else
             printf 'should_package=false\n' >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Require the release commit to be the workflow commit
+        if: steps.release.outputs.should_package == 'true'
+        env:
+          RELEASE_COMMIT: ${{ steps.release.outputs.commit }}
+          WORKFLOW_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          # Build provenance records the workflow commit as its source. Refuse
+          # to package any other commit, so the attested source digest is
+          # always the commit that was compiled.
+          [[ "${RELEASE_COMMIT}" == "${WORKFLOW_COMMIT}" ]] || {
+            echo "release commit ${RELEASE_COMMIT} is not the workflow commit ${WORKFLOW_COMMIT}; see docs/maintainers/releases.md" >&2
+            exit 1
+          }
 
       - name: Verify Release Please Git authentication
         if: github.event_name == 'workflow_dispatch' && inputs.verify_git_auth == true
@@ -240,6 +402,21 @@ jobs:
         env:
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: bash .github/scripts/build-release-artifacts.sh "${RELEASE_TAG}" dist
+
+      - name: Attest release archive build provenance
+        if: steps.release.outputs.should_package == 'true'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/octostate_*.tar.gz
+            dist/octostate_*.zip
+
+      - name: Verify release archive build provenance
+        if: steps.release.outputs.should_package == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_DIGEST: ${{ steps.release.outputs.commit }}
+        run: bash .github/scripts/verify-release-provenance.sh dist "${GITHUB_REPOSITORY}" "${SOURCE_DIGEST}"
 
       - name: Upload and verify release artifacts
         if: steps.release.outputs.should_package == 'true'

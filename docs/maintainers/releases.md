@@ -39,6 +39,38 @@ supported CLI targets, uploads the archives and `checksums.txt` to that draft,
 verifies the final assets and SHA-256 entries, and only then publishes the
 Release.
 
+Before uploading, the workflow also generates and verifies build provenance:
+
+- **Source binding:** after resolving the release, the job fails unless the
+  release commit equals the workflow commit (`github.sha`). Provenance records
+  the workflow commit as its source, so this keeps the attested source digest
+  equal to the compiled commit.
+- **Attestation:** `actions/attest` signs SLSA build provenance for the five
+  archives. This needs `id-token: write` and `attestations: write`. GitHub
+  grants these to the whole `release-please` job, not just that step.
+- **Verification:** `.github/scripts/verify-release-provenance.sh` requires
+  GitHub CLI v2.102.0 or later and exactly five archives. Each archive must
+  verify against the signer identity
+  `.github/workflows/release-please.yml@refs/heads/main`, source ref
+  `refs/heads/main`, the release commit as source digest, and a GitHub-hosted
+  runner.
+- **Failure behavior:** any failure stops the job before upload and
+  publication, and the draft Release stays unpublished. Workflow dispatch is
+  accepted only from `main`.
+- **Credentials:** the job runs in the `release` environment, which only `main`
+  may deploy to and which holds the release App's private key. The dispatch
+  check in the workflow is defense in depth; the environment's branch
+  restriction is what keeps the key away from other branches. Releases stay
+  automatic: the environment has no required reviewers.
+
+Rollout of the environment: create `release` restricted to `main`, add the App
+key to it, and merge the workflow change. Both consumers of the key, this
+workflow and the release auto-merge workflow, run in `release`. Confirm one
+release run and one release PR auto-merge, then delete the repository-level
+copy of the key and revoke any superseded key. An environment secret takes
+precedence over a repository secret with the same name, so the order avoids a
+gap.
+
 The custom archives are named:
 
 ```text
@@ -54,14 +86,69 @@ GitHub's generated source archives are not changed. Re-running packaging may
 replace assets only on the same verified release tag and cannot silently target
 another release.
 
-If a run fails after the draft Release exists, retry it from **Actions** using
-the `Release Please` workflow's `release_tag` and `release_commit` inputs. Set
-`release_tag` to the draft tag and `release_commit` to the commit that tag
-resolves to; both values are required so the workflow cannot package another
-commit. For example:
+### Recovering a failed release run
+
+A rerun keeps the original run's commit (`github.sha`) and inputs, and GitHub
+allows reruns for 30 days after the original run. A new dispatch runs on the
+current `main` commit. The source-binding check accepts only runs whose commit
+is the release commit, so recovery depends on where the run failed and whether
+`main` has moved:
+
+| Situation | Recovery |
+|---|---|
+| Failed before Release Please created the draft Release | Rerun the original run. It resolves the release normally. |
+| Failed after the draft exists, `main` still at the release commit | Rerun the original push run, or dispatch a retry from `main` with `release_tag` and `release_commit` (below). |
+| A retry dispatch failed, release still a draft | Rerun that retry run. It keeps its inputs and commit. |
+| Failed after the draft exists, `main` has advanced | Rerun the original push run within 30 days. A new retry dispatch still fails the source-binding check. |
+| Original push run is older than 30 days | GitHub no longer allows the rerun. Needs a maintainer decision. |
+| Release already published | Not recoverable by the workflow. Packaging requires exactly one matching draft and fails closed. |
+
+Release Please marks the release PR as tagged once it creates the release, so
+a later attempt of the original push run returns no new tag. Recovery then
+runs only when all of these hold:
+
+- the event is a `push` to `refs/heads/main`
+- `github.run_attempt` is greater than 1
+- Release Please created no release on this attempt
+- `.release-please-manifest.json` at `github.sha` names version `X.Y.Z`
+- exactly one release exists for tag `vX.Y.Z`
+- that release is still a draft
+- the tag peels to `github.sha`
+
+The recovered tag then goes through the same source-binding guard, exact-tag
+checkout, provenance, upload, and identity rechecks as a normal release.
+Release packaging stays serialized: the workflow concurrency group does not
+cancel an in-progress run. A later overlapping attempt may wait, but GitHub
+can replace a pending run with a newer one. If a recovery run is displaced,
+rerun it again within the supported recovery window.
+
+A successful recovery packages and publishes the draft. These outcomes are
+different:
+
+- **No-op rerun:** a first attempt, a dispatch, or a rerun whose manifest tag
+  has no matching release succeeds with `should_package=false` and builds
+  nothing. A later `main` commit can share the published version in the
+  manifest; if that published tag belongs to another commit, the rerun is
+  also a no-op.
+- **Failed recovery:** more than one matching release, a published match whose
+  tag peels to this commit, a leftover draft whose tag peels elsewhere, a
+  missing tag, a manifest or API error, or a draft or tag identity change
+  detected during recovery exits non-zero. Failures before upload leave the
+  existing draft assets untouched; failures during or after upload can leave
+  a partially replaced draft. The workflow refuses to publish when a required
+  check fails.
+
+A delayed ordinary run whose Release Please result is older than its own
+commit still fails the source-binding check. The workflow tests cover the
+resolution, recovery, and guard steps; Release Please's own rerun behavior
+still needs hosted confirmation.
+
+To retry, set `release_tag` to the draft tag and `release_commit` to the commit
+that tag resolves to; both are required so the workflow cannot package another
+commit:
 
 ```bash
-gh workflow run release-please.yml \
+gh workflow run release-please.yml --ref main \
   -f release_tag=v1.2.3 \
   -f release_commit=<tagged-commit-sha>
 ```
@@ -227,11 +314,13 @@ release approval workflow:
 - `Members: read` so the app bot can verify the approver team
 - Repository or organization Actions Client ID variable:
   `RELEASE_PLEASE_APP_CLIENT_ID`
-- Actions secret: `RELEASE_PLEASE_APP_PRIVATE_KEY`
+- Secret in the `release` environment: `RELEASE_PLEASE_APP_PRIVATE_KEY`
 
 Unlike the release-please workflow above, the release approval auto-merge
 workflow requires this GitHub App token and fails closed if the token cannot be
-created.
+created. Its job runs in the `release` environment without creating deployment
+records. GitHub evaluates environment branch rules for `pull_request_target`
+against the default branch, so the main-only restriction admits it.
 
 For future release validation, use
 [`release-readiness.md`](release-readiness.md). That guide explains that patch
