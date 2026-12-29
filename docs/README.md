@@ -78,6 +78,8 @@ documentation.
   README contributor section is maintained.
 - [Actions Watcher](maintainers/actions-watcher.md) — event-only workflow
   incident tracking, its GitHub App setup, and its delivery limits.
+- [Documentation links](maintainers/documentation-links.md) — offline checks
+  for relative links and heading anchors, and the weekly external-link monitor.
 
 ## Contributing
 

@@ -59,6 +59,9 @@ gofmt -w <files>
 go vet ./...
 golangci-lint run --timeout=5m
 go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+ruby .github/scripts/check-doc-links.rb
+ruby .github/scripts/check-doc-links.test.rb
+ruby .github/scripts/check-external-doc-links.test.rb
 go run golang.org/x/vuln/cmd/govulncheck@v1.5.0 ./...
 go test -race ./pkg/gitops/...
 
@@ -75,6 +78,11 @@ pre-commit run govulncheck --hook-stage manual --all-files
 The `actionlint` hook runs automatically for workflow files in the local
 pre-commit setup. The first `go run ...actionlint...` invocation downloads the
 tool if it is not already cached.
+
+`ruby .github/scripts/check-doc-links.rb` checks relative documentation links
+and heading anchors offline. It runs in the CI `actionlint` job. The weekly
+external monitor is separate and is not a pull-request check. See
+[Documentation links](documentation-links.md).
 
 The `govulncheck` hook is manual so you can run it on demand without slowing
 every commit.
