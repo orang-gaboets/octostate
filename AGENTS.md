@@ -49,6 +49,15 @@ baseline validation guide.
 - Documentation changes: run `ruby .github/scripts/check-doc-links.rb`.
   The weekly external monitor is not a pull-request check; see
   [docs/maintainers/documentation-links.md](docs/maintainers/documentation-links.md).
+- For `Go API compatibility (advisory)` failures, inspect the selected baseline
+  and actual diagnostics against the approved exceptions in
+  [docs/go-api.md](docs/go-api.md#automated-compatibility-check). While v1.3.0
+  is selected, the approved #372/#373 team membership API removals are expected;
+  they should stop appearing as new incompatibilities once a stable release
+  containing them (planned v1.4.0) is published and selected. Acknowledge only
+  verified known findings in review, and investigate any additional
+  incompatibility or tooling/baseline failure. Do not suppress diagnostics or
+  assume every advisory failure is expected.
 
 ## Issue and Pull-Request Metadata
 
