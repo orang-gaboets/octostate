@@ -46,8 +46,9 @@ baseline validation guide.
 - GitHub Actions changes: also run `actionlint`.
 - GitOps concurrency or shared-state changes: also run the scoped race-detector
   suite from the maintainer guide.
-- Documentation-only changes: verify links, file paths, and documented commands
-  against the maintainer guide.
+- Documentation changes: run `ruby .github/scripts/check-doc-links.rb`.
+  The weekly external monitor is not a pull-request check; see
+  [docs/maintainers/documentation-links.md](docs/maintainers/documentation-links.md).
 
 ## Issue and Pull-Request Metadata
 

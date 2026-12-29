@@ -67,6 +67,15 @@ jobs:
           CONFIG_REVIEW_REAL_SOURCE_SMOKE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
         run: ruby .github/scripts/config-review.test.rb
 
+      - name: Check documentation links
+        run: ruby .github/scripts/check-doc-links.rb
+
+      - name: Test documentation link checker
+        run: ruby .github/scripts/check-doc-links.test.rb
+
+      - name: Test external documentation link checker
+        run: ruby .github/scripts/check-external-doc-links.test.rb
+
       - name: Validate pinned GitHub App action inputs
         env:
           GH_TOKEN: ${{ github.token }}
