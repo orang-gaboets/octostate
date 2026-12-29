@@ -1,0 +1,410 @@
+{
+ "$schema": "http://json-schema.org/draft-07/schema#",
+ "$id": "https://github.com/orang-gaboets/octostate/schema/organization.schema.json",
+ "title": "Octostate desired-state configuration",
+ "description": "Editor aid only. It does not apply defaults or replace `octostate config validate`, which remains authoritative.",
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "organization"
+ ],
+ "properties": {
+  "organization": {
+   "type": "string",
+   "description": "GitHub organization login this file manages.",
+   "pattern": "\\S"
+  },
+  "members": {
+   "type": [
+    "array",
+    "null"
+   ],
+   "description": "Durable organization members.",
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "username",
+     "role"
+    ],
+    "properties": {
+     "username": {
+      "type": "string",
+      "description": "GitHub username.",
+      "pattern": "^\\s*(?=.{1,39}\\s*$)(?!.*--)[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*\\s*$"
+     },
+     "role": {
+      "description": "Organization role.",
+      "anyOf": [
+       {
+        "enum": [
+         "admin",
+         "member"
+        ]
+       },
+       {
+        "type": "string",
+        "pattern": "^\\s*(admin|member)\\s*$"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "invites": {
+   "type": [
+    "array",
+    "null"
+   ],
+   "description": "Pending organization invitations.",
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "description": "Declare exactly one of username, email or user_id.",
+    "oneOf": [
+     {
+      "required": [
+       "username"
+      ]
+     },
+     {
+      "required": [
+       "email"
+      ]
+     },
+     {
+      "required": [
+       "user_id"
+      ]
+     }
+    ],
+    "properties": {
+     "username": {
+      "type": "string",
+      "description": "Invitee GitHub username.",
+      "pattern": "^\\s*(?=.{1,39}\\s*$)(?!.*--)[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*\\s*$"
+     },
+     "email": {
+      "type": "string",
+      "description": "Invitee email address.",
+      "pattern": "\\S"
+     },
+     "user_id": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Invitee numeric GitHub user ID."
+     },
+     "role": {
+      "description": "Invitation role.",
+      "anyOf": [
+       {
+        "enum": [
+         "admin",
+         "direct_member",
+         "billing_manager"
+        ]
+       },
+       {
+        "type": "string",
+        "pattern": "^\\s*(admin|direct_member|billing_manager)?\\s*$"
+       }
+      ]
+     },
+     "team_slugs": {
+      "type": [
+       "array",
+       "null"
+      ],
+      "items": {
+       "type": "string",
+       "pattern": "\\S"
+      },
+      "description": "Declared teams to add the invitee to."
+     }
+    }
+   }
+  },
+  "repositories": {
+   "type": [
+    "array",
+    "null"
+   ],
+   "description": "Managed repositories.",
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "name",
+     "visibility"
+    ],
+    "properties": {
+     "owner": {
+      "type": "string",
+      "description": "Repository owner. Omit or leave empty to use the declared organization; the schema does not apply this default."
+     },
+     "name": {
+      "type": "string",
+      "description": "Repository name.",
+      "pattern": "\\S"
+     },
+     "template": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Template used only when creating the repository.",
+      "properties": {
+       "owner": {
+        "type": "string",
+        "description": "Template repository owner."
+       },
+       "name": {
+        "type": "string",
+        "description": "Template repository name."
+       },
+       "include_all_branches": {
+        "type": "boolean",
+        "description": "Copy all branches from the template."
+       }
+      },
+      "allOf": [
+       {
+        "if": {
+         "anyOf": [
+          {
+           "required": [
+            "owner"
+           ],
+           "properties": {
+            "owner": {
+             "description": "Template repository owner.",
+             "pattern": "\\S"
+            }
+           }
+          },
+          {
+           "required": [
+            "name"
+           ],
+           "properties": {
+            "name": {
+             "description": "Template repository name.",
+             "pattern": "\\S"
+            }
+           }
+          },
+          {
+           "required": [
+            "include_all_branches"
+           ],
+           "properties": {
+            "include_all_branches": {
+             "description": "Copy all branches from the template.",
+             "const": true
+            }
+           }
+          }
+         ]
+        },
+        "then": {
+         "required": [
+          "owner",
+          "name"
+         ],
+         "properties": {
+          "owner": {
+           "description": "Template repository owner.",
+           "pattern": "\\S"
+          },
+          "name": {
+           "description": "Template repository name.",
+           "pattern": "\\S"
+          }
+         }
+        }
+       }
+      ]
+     },
+     "visibility": {
+      "description": "Repository visibility.",
+      "anyOf": [
+       {
+        "enum": [
+         "public",
+         "private",
+         "internal"
+        ]
+       },
+       {
+        "type": "string",
+        "pattern": "^\\s*(public|private|internal)\\s*$"
+       }
+      ]
+     },
+     "description": {
+      "type": "string",
+      "description": "Repository description. Omit to leave it unmanaged."
+     },
+     "homepage": {
+      "type": "string",
+      "description": "Repository homepage URL. Omit to leave it unmanaged."
+     },
+     "topics": {
+      "type": [
+       "array",
+       "null"
+      ],
+      "items": {
+       "type": "string",
+       "pattern": "^\\s*[a-z0-9-]{1,50}\\s*$"
+      },
+      "description": "Repository topics. Lowercase letters, digits and hyphens, at most 50 characters."
+     },
+     "allow_forking": {
+      "type": "boolean",
+      "description": "Allow forking (private or internal repositories). Omit to leave it unmanaged."
+     },
+     "archived": {
+      "type": "boolean",
+      "description": "Archive the repository. Omit to leave it unmanaged."
+     },
+     "is_template": {
+      "type": [
+       "boolean",
+       "null"
+      ],
+      "description": "Mark the repository as a template. Omit or null to leave it unmanaged."
+     }
+    }
+   }
+  },
+  "teams": {
+   "type": [
+    "array",
+    "null"
+   ],
+   "description": "Managed teams.",
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "slug",
+     "name"
+    ],
+    "properties": {
+     "slug": {
+      "type": "string",
+      "description": "Team slug. Must equal the normalized team name.",
+      "pattern": "\\S"
+     },
+     "name": {
+      "type": "string",
+      "description": "Team name.",
+      "pattern": "\\S"
+     },
+     "description": {
+      "type": "string",
+      "description": "Team description."
+     },
+     "privacy": {
+      "description": "Team privacy.",
+      "anyOf": [
+       {
+        "enum": [
+         "closed",
+         "secret"
+        ]
+       },
+       {
+        "type": "string",
+        "pattern": "^\\s*(closed|secret)?\\s*$"
+       }
+      ]
+     },
+     "parent_slug": {
+      "type": "string",
+      "description": "Slug of a declared parent team."
+     },
+     "members": {
+      "type": [
+       "array",
+       "null"
+      ],
+      "description": "Direct team memberships. Each username must also be a top-level member.",
+      "items": {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "username"
+       ],
+       "properties": {
+        "username": {
+         "type": "string",
+         "description": "GitHub username. Must also be a top-level member.",
+         "pattern": "^\\s*(?=.{1,39}\\s*$)(?!.*--)[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*\\s*$"
+        },
+        "role": {
+         "description": "Team role.",
+         "anyOf": [
+          {
+           "enum": [
+            "member",
+            "maintainer"
+           ]
+          },
+          {
+           "type": "string",
+           "pattern": "^\\s*(member|maintainer)?\\s*$"
+          }
+         ]
+        }
+       }
+      }
+     },
+     "repositories": {
+      "type": [
+       "array",
+       "null"
+      ],
+      "description": "Repository permissions granted to this team.",
+      "items": {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "name",
+        "permission"
+       ],
+       "properties": {
+        "owner": {
+         "type": "string",
+         "description": "Repository owner. Omit or leave empty to use the declared organization; the schema does not apply this default."
+        },
+        "name": {
+         "type": "string",
+         "description": "Repository name.",
+         "pattern": "\\S"
+        },
+        "permission": {
+         "description": "Team permission on the repository.",
+         "anyOf": [
+          {
+           "enum": [
+            "pull",
+            "triage",
+            "push",
+            "maintain",
+            "admin"
+           ]
+          },
+          {
+           "type": "string",
+           "pattern": "^\\s*(pull|triage|push|maintain|admin)\\s*$"
+          }
+         ]
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ }
+}
