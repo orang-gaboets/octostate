@@ -525,8 +525,12 @@ The stderr diagnostic identifies the failed action using its zero-based plan
 index, operation, resource type, safely quoted resource ID, and failure cause.
 Batch failures use their `failure_phase` and cause. Neither the failure report
 nor the diagnostic includes raw upstream error text, GitHub response bodies,
-request URLs, or credentials. This redaction guarantee does not cover separate
-`--verbose` GitHub logs.
+request URLs, or credentials. `--verbose` operation logs also omit that raw
+GitHub error text. Failures that happen while collecting live state, before
+apply execution starts, use the same safe GitHub diagnostics as the primitive
+commands: rate-limit classification and valid reset or retry timing when
+available, otherwise an explicit unavailable-timing note. An SDK local
+cooldown reports cached remaining time as unverified server timing.
 
 For example, an action failure can produce
 `apply execution failed at plan index 1 (create organization_member, resource_id="bob"): forbidden`;

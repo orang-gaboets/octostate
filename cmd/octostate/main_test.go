@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
+	gh "github.com/google/go-github/v88/github"
 	"github.com/orang-gaboets/octostate/cmd/octostate/internal/exitcode"
+	"github.com/orang-gaboets/octostate/pkg/github"
 )
 
 func TestRunReturnsZeroWhenExecuteSucceeds(t *testing.T) {
@@ -55,6 +59,41 @@ func TestRunFallsBackToExitCodeOneForRegularErrors(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "Error: boom") {
 		t.Fatalf("expected stderr to contain error line, got %q", stderr.String())
+	}
+}
+
+func TestRunPrintsSafeGitHubDiagnosticsAndKeepsExitCode(t *testing.T) {
+	const marker = "SYNTHETIC_SENSITIVE_VALUE"
+	err := github.WrapError(&gh.RateLimitError{
+		Response: &http.Response{
+			StatusCode: http.StatusForbidden,
+			Body:       io.NopCloser(strings.NewReader(`{"message":"` + marker + `"}`)),
+			Request: &http.Request{
+				Method: http.MethodGet,
+				URL:    &url.URL{Scheme: "https", Host: "api.github.test", Path: "/orgs/o/teams", RawQuery: "access_token=" + marker},
+			},
+		},
+		Message: marker,
+	}, "failed to list teams for organization o")
+
+	var stderr bytes.Buffer
+	restore := setMainTestHooks(
+		func() error { return err },
+		func() io.Writer { return &stderr },
+		func(int) { t.Fatal("exitFn should not be called by run") },
+	)
+	defer restore()
+
+	code := run()
+	if code != 1 {
+		t.Fatalf("expected fallback exit code 1, got %d", code)
+	}
+	got := stderr.String()
+	if !strings.Contains(got, "Error: failed to list teams for organization o: primary rate limit exceeded; status 403 Forbidden; reset time unavailable") {
+		t.Fatalf("stderr = %q, want safe rate-limit diagnostic", got)
+	}
+	if strings.Contains(got, marker) || strings.Contains(got, "api.github.test") || strings.Contains(got, "access_token") {
+		t.Fatalf("stderr leaked unsafe GitHub diagnostic text: %q", got)
 	}
 }
 

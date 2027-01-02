@@ -17,6 +17,17 @@ When `--token` is supplied, including as `--token=`, it takes precedence over
 `OCTOSTATE_GITHUB_TOKEN`. Octostate intentionally ignores `GH_TOKEN` and
 `GITHUB_TOKEN`.
 
+Failed live commands print `Error: ...` on stderr and exit `1`. GitHub
+rate-limit, transport, and App installation-token failures include the
+operation and reviewed status or timing fields when those fields are
+available. They omit request URLs, query strings, credentials, response
+bodies, and unreviewed upstream text. Missing or malformed rate-limit timing
+is reported as unavailable rather than replaced with a guessed retry deadline.
+A later SDK local cooldown reports cached remaining time as unverified server
+timing, because the synthetic response does not include the original headers.
+`--verbose` adds operation logs on stderr; those logs still omit the raw
+GitHub error text.
+
 Mutating commands support `--dry-run` where noted. Live destructive delete
 commands require GitHub authentication and explicit `--yes`; delete proposal
 and `--dry-run` modes require neither. `--to-config` and `--dry-run` are

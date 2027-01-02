@@ -114,13 +114,21 @@ var (
 	ErrInvalidFieldValue = errors.New("invalid field value")
 )
 
-// WrapError converts a go-github ErrorResponse into an APIError with additional context.
+// WrapError converts a GitHub client error into a safe diagnostic with
+// additional context. Ordinary go-github ErrorResponse values become APIError.
+// Rate-limit, transport, and GitHub App installation-token mint failures keep
+// typed inspection through Unwrap while omitting request URLs, query strings,
+// credentials, response bodies, and unreviewed upstream text from Error().
+// Other errors are returned unchanged.
 func WrapError(err error, message string) error {
 	if err == nil {
 		return nil
 	}
 	var resp *gh.ErrorResponse
 	if !errors.As(err, &resp) {
+		if diagnostic := newDiagnosticError(err); diagnostic != nil {
+			return fmt.Errorf("%s: %w", message, diagnostic)
+		}
 		return err
 	}
 	var body []byte

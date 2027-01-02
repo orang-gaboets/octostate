@@ -248,6 +248,47 @@ can return a non-nil partial result, but it is still a failure. The original
 cause remains available through `Unwrap` for `errors.Is` and `errors.As`; it may
 contain sensitive API details, so do not log it without redaction.
 
+## GitHub error presentation
+
+`pkg/github.WrapError` is the service-layer formatter for GitHub client
+failures. `APIError.Error()` prints the HTTP status and reviewed validation
+details only. Rate-limit, transport, and GitHub App installation-token mint
+failures use the same rule: default `Error()` text keeps the operation context
+and reviewed structured fields, and it omits request URLs, query strings,
+credentials, authorization headers, response bodies, and unreviewed upstream
+text.
+
+Primary rate-limit errors report `primary rate limit exceeded`, the status when
+one is present, and the reset time when the `X-RateLimit-Reset` header is a
+positive Unix timestamp that formats as RFC 3339. Otherwise they report
+`reset time unavailable`. Secondary rate-limit errors report `retry after`
+only when the SDK-selected `Retry-After` or `X-RateLimit-Reset` header is a
+positive, non-overflowing value. Missing, malformed, negative, or overflowing
+timing is reported as `retry timing unavailable`. SDK local cooldown errors
+are identified from the synthetic response the pinned client builds, not from
+the response message. Those synthetic responses do not carry the original
+timing headers. A secondary cooldown therefore reports
+`SDK cooldown remaining` with the cached duration and
+`server timing unverified`, not the remote `retry after` wording. The SDK may
+cache a duration derived from a malformed or overflowing header, so that
+remaining time is not validated server retry guidance. These diagnostics do
+not promise that a later request will succeed.
+
+Transport failures report `network request failed` or
+`network request timed out`. GitHub App installation-token mint failures report
+`GitHub App installation token mint failed` and a status or network detail when
+those structured fields are available. A mint response is not reclassified as
+a rate limit or as an ordinary API authorization sentinel.
+
+The original `*github.RateLimitError`, `*github.AbuseRateLimitError`,
+`*url.Error`, and `*ghinstallation.HTTPError` values remain available through
+`errors.As`. Apply execution still classifies those typed causes and still
+treats an entered mutation failure as an uncertain outcome. This presentation
+change does not add retries, change timeouts or concurrency, or alter JSON
+stdout contracts. Callers that inspect raw SDK fields can still see upstream
+text; default CLI stderr, verbose operation logs, and apply failure reports do
+not print those fields.
+
 `ExecutionError.Error()` gives a safe action or batch summary and does not
 include raw API response text.
 `ExecutionError.Report()` returns a copy of an `ExecutionReport` with a
