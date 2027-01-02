@@ -266,9 +266,13 @@ only when the SDK-selected `Retry-After` or `X-RateLimit-Reset` header is a
 positive, non-overflowing value. Missing, malformed, negative, or overflowing
 timing is reported as `retry timing unavailable`. SDK local cooldown errors
 are identified from the synthetic response the pinned client builds, not from
-the response message, and they keep valid cached timing when the original
-headers are absent. These diagnostics do not promise that a later request will
-succeed.
+the response message. Those synthetic responses do not carry the original
+timing headers. A secondary cooldown therefore reports
+`SDK cooldown remaining` with the cached duration and
+`server timing unverified`, not the remote `retry after` wording. The SDK may
+cache a duration derived from a malformed or overflowing header, so that
+remaining time is not validated server retry guidance. These diagnostics do
+not promise that a later request will succeed.
 
 Transport failures report `network request failed` or
 `network request timed out`. GitHub App installation-token mint failures report

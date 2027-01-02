@@ -104,7 +104,7 @@ func TestWrapErrorRateLimitDiagnosticsOmitUnsafeText(t *testing.T) {
 				Message:    "API secondary rate limit exceeded until " + reset.String() + ", not making remote request.",
 				RetryAfter: &retryAfter,
 			},
-			want: "failed to list teams: secondary rate limit exceeded; status 403 Forbidden; retry after 1m30s; local cooldown, request not sent",
+			want: "failed to list teams: secondary rate limit exceeded; status 403 Forbidden; SDK cooldown remaining ~1m30s (server timing unverified); local cooldown, request not sent",
 		},
 	}
 
@@ -391,10 +391,48 @@ func TestWrapErrorSDKCooldownIdentifiedWithoutExtraRequest(t *testing.T) {
 			if tt.name == "primary" && !strings.Contains(cooldown.Error(), "reset "+reset.Format(time.RFC3339)) {
 				t.Fatalf("primary cooldown omitted valid reset: %q", cooldown.Error())
 			}
-			if tt.name == "secondary" && !strings.Contains(cooldown.Error(), "retry after") {
-				t.Fatalf("secondary cooldown omitted valid retry timing: %q", cooldown.Error())
+			if tt.name == "secondary" && !strings.Contains(cooldown.Error(), "SDK cooldown remaining ~") {
+				t.Fatalf("secondary cooldown omitted cached remaining time: %q", cooldown.Error())
+			}
+			if tt.name == "secondary" && strings.Contains(cooldown.Error(), "retry after") {
+				t.Fatalf("secondary cooldown presented cached timing as server retry guidance: %q", cooldown.Error())
 			}
 		})
+	}
+}
+
+func TestWrapErrorOverflowRetryAfterCooldownTimingIsUnverified(t *testing.T) {
+	var hits int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.Header().Set("Retry-After", "18446744134")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"message":"secondary","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits"}`)
+	}))
+	t.Cleanup(server.Close)
+
+	client := githubClientForServer(t, server)
+	_, _, first := client.Teams.ListTeams(context.Background(), "o", nil)
+	firstWrapped := WrapError(first, "failed to list teams for organization o")
+	wantFirst := "failed to list teams for organization o: secondary rate limit exceeded; status 403 Forbidden; retry timing unavailable"
+	if firstWrapped.Error() != wantFirst {
+		t.Fatalf("first diagnostic = %q, want %q", firstWrapped.Error(), wantFirst)
+	}
+
+	_, _, second := client.Teams.ListTeams(context.Background(), "o", nil)
+	cooldown := WrapError(second, "failed to list teams for organization o")
+	if hits != 1 {
+		t.Fatalf("overflow cooldown sent another request: hits=%d", hits)
+	}
+	got := cooldown.Error()
+	if !strings.Contains(got, "local cooldown, request not sent") {
+		t.Fatalf("second diagnostic omitted local cooldown: %q", got)
+	}
+	if !strings.Contains(got, "SDK cooldown remaining ~") || !strings.Contains(got, "(server timing unverified)") {
+		t.Fatalf("second diagnostic did not label cached SDK cooldown timing: %q", got)
+	}
+	if strings.Contains(got, "retry after") {
+		t.Fatalf("second diagnostic presented cached cooldown timing as server retry guidance: %q", got)
 	}
 }
 

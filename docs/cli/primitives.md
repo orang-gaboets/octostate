@@ -23,6 +23,8 @@ operation and reviewed status or timing fields when those fields are
 available. They omit request URLs, query strings, credentials, response
 bodies, and unreviewed upstream text. Missing or malformed rate-limit timing
 is reported as unavailable rather than replaced with a guessed retry deadline.
+A later SDK local cooldown reports cached remaining time as unverified server
+timing, because the synthetic response does not include the original headers.
 `--verbose` adds operation logs on stderr; those logs still omit the raw
 GitHub error text.
 

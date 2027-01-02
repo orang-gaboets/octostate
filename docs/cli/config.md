@@ -529,7 +529,8 @@ request URLs, or credentials. `--verbose` operation logs also omit that raw
 GitHub error text. Failures that happen while collecting live state, before
 apply execution starts, use the same safe GitHub diagnostics as the primitive
 commands: rate-limit classification and valid reset or retry timing when
-available, otherwise an explicit unavailable-timing note.
+available, otherwise an explicit unavailable-timing note. An SDK local
+cooldown reports cached remaining time as unverified server timing.
 
 For example, an action failure can produce
 `apply execution failed at plan index 1 (create organization_member, resource_id="bob"): forbidden`;

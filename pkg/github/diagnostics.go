@@ -79,8 +79,14 @@ func formatSecondaryRateLimit(err *gh.AbuseRateLimitError) string {
 	b.WriteString("secondary rate limit exceeded")
 	writeStatus(&b, responseStatus(err.Response))
 	if retryAfter, ok := secondaryRetryAfter(err); ok {
-		b.WriteString("; retry after ")
-		b.WriteString(retryAfter.Round(time.Second).String())
+		if isSDKLocalCooldown(err.Response) {
+			b.WriteString("; SDK cooldown remaining ~")
+			b.WriteString(retryAfter.Round(time.Second).String())
+			b.WriteString(" (server timing unverified)")
+		} else {
+			b.WriteString("; retry after ")
+			b.WriteString(retryAfter.Round(time.Second).String())
+		}
 	} else {
 		b.WriteString("; retry timing unavailable")
 	}
