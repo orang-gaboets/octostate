@@ -145,6 +145,8 @@ jobs:
       - name: Run offline baseline tests
         env:
           MUTATION_ISOLATE_WORK: ${{ runner.temp }}/mutation-work
+          MUTATION_ISOLATE_TESTED: ${{ github.workspace }}/tested
+          TESTED_SHA: ${{ steps.inputs.outputs.tested_sha }}
           GOPROXY: 'off'
           GONOPROXY: none
         run: |
@@ -154,6 +156,7 @@ jobs:
             run go -C "${GITHUB_WORKSPACE}/tested" test -count=1 \
             ./pkg/gitops/plan ./pkg/gitops/diff ./pkg/gitops/apply ./internal/teamorigin
           bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-isolate.sh" cleanup
+          bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-isolate.sh" restore-checkout
 
       - name: Run bounded mutation phase
         id: mutate
@@ -162,19 +165,22 @@ jobs:
           MUTATION_DIFF_TARGETS: ${{ steps.inputs.outputs.targets }}
           MUTATION_DIFF_GREMLINS_BIN: ${{ steps.tools.outputs.bin }}
           MUTATION_DIFF_RESULTS_DIR: ${{ runner.temp }}/mutation-scratch
+          MUTATION_ISOLATE_TESTED: ${{ github.workspace }}/tested
           MUTATION_DIFF_SKIP_BASELINE: '1'
           MUTATION_ISOLATE_WORK: ${{ runner.temp }}/mutation-work
           MUTATION_ISOLATE_SCRATCH: ${{ runner.temp }}/mutation-scratch
           MUTATION_ISOLATE_PROTECTED: ${{ runner.temp }}/mutation-results
           BASE_SHA: ${{ steps.inputs.outputs.base_sha }}
+          TESTED_SHA: ${{ steps.inputs.outputs.tested_sha }}
           GOPROXY: 'off'
           GONOPROXY: none
         run: |
           set -euo pipefail
-          mkdir -p "$MUTATION_DIFF_RESULTS_DIR"
+          bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-isolate.sh" restore-checkout
+          wrapper_dir=$(bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-isolate.sh" install-go-wrapper)
           set +e
-          timeout 15m bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-isolate.sh" \
-            run bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-diff.sh" "$BASE_SHA"
+          timeout 15m env PATH="$wrapper_dir:$PATH" \
+            bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-diff.sh" "$BASE_SHA"
           status=$?
           set -e
           bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-isolate.sh" cleanup

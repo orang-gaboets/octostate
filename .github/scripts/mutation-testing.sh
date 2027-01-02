@@ -384,7 +384,7 @@ classify() {
   append_summary '| Package | Selected | Process-level KILLED | Lived | Not viable | Timed out | Not covered |'
   append_summary '| --- | ---: | ---: | ---: | ---: | ---: | ---: |'
 
-  while IFS=$'\t' read -r package status json_name; do
+  while IFS=$'\t' read -r package status json_name || [ -n "${package:-}" ]; do
     [ -n "$package" ] || continue
     case "$status" in
       skipped|empty)

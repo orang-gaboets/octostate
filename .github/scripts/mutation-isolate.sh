@@ -9,7 +9,7 @@ set -euo pipefail
 readonly DEFAULT_ISOLATE_USER='octostate-mut'
 
 usage() {
-  echo "usage: $0 prepare|run|collect|cleanup|check-boundary" >&2
+  echo "usage: $0 prepare|run|collect|cleanup|restore-checkout|install-go-wrapper|check-boundary" >&2
   exit 2
 }
 
@@ -106,13 +106,49 @@ prepare() {
   allow_traverse "$MUTATION_ISOLATE_SCRATCH"
   allow_traverse "$MUTATION_ISOLATE_PROTECTED"
   allow_traverse "$MUTATION_ISOLATE_WORK"
-  as_root chown -R "$user:$user" "$MUTATION_ISOLATE_TESTED" "$MUTATION_ISOLATE_SCRATCH" "$MUTATION_ISOLATE_WORK"
-  as_root chmod -R u+rwX,go+rX,go-w "$MUTATION_ISOLATE_TESTED" "$MUTATION_ISOLATE_SCRATCH" "$MUTATION_ISOLATE_WORK"
+  as_root chown -R "$user:$user" "$MUTATION_ISOLATE_WORK"
+  as_root chmod -R u+rwX,go+rX,go-w "$MUTATION_ISOLATE_WORK"
   protect_tree "$MUTATION_ISOLATE_TRUSTED"
   protect_tree "$MUTATION_ISOLATE_TOOL"
-  as_root chown -R "$(id -u):$(id -g)" "$MUTATION_ISOLATE_PROTECTED"
-  as_root chmod 755 "$MUTATION_ISOLATE_PROTECTED"
-  as_root chmod go-w "$MUTATION_ISOLATE_PROTECTED"
+  as_root chown -R "$(id -u):$(id -g)" "$MUTATION_ISOLATE_TESTED"
+  as_root chmod -R u+rwX,go+rX,go-w "$MUTATION_ISOLATE_TESTED"
+  as_root chown -R "$(id -u):$(id -g)" "$MUTATION_ISOLATE_SCRATCH" "$MUTATION_ISOLATE_PROTECTED"
+  as_root chmod 755 "$MUTATION_ISOLATE_SCRATCH" "$MUTATION_ISOLATE_PROTECTED"
+  as_root chmod go-w "$MUTATION_ISOLATE_SCRATCH" "$MUTATION_ISOLATE_PROTECTED"
+}
+
+restore_checkout() {
+  local tested expected
+  require_path MUTATION_ISOLATE_TESTED
+  require_path TESTED_SHA
+  tested=$MUTATION_ISOLATE_TESTED
+  expected=$TESTED_SHA
+
+  git -C "$tested" rev-parse --verify "${expected}^{commit}" >/dev/null
+  git -C "$tested" reset --hard "$expected"
+  git -C "$tested" clean -ffdx
+  [ "$(git -C "$tested" rev-parse HEAD)" = "$expected" ] \
+    || die "tested checkout is not the pinned revision $expected"
+  [ -z "$(git -C "$tested" status --porcelain)" ] \
+    || die 'tested checkout is dirty after restore'
+  as_root chown -R "$(id -u):$(id -g)" "$tested"
+  as_root chmod -R u+rwX,go+rX,go-w "$tested"
+}
+
+install_go_wrapper() {
+  local wrapper_dir real_go user
+  require_path MUTATION_ISOLATE_SCRATCH
+  user=$(isolate_user)
+  wrapper_dir="$(dirname -- "$MUTATION_ISOLATE_SCRATCH")/go-wrapper"
+  real_go=$(command -v go) || die 'go is required'
+  mkdir -p "$wrapper_dir"
+  cat >"$wrapper_dir/go" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+exec sudo -n -u "$user" -- "$real_go" "\$@"
+EOF
+  chmod 755 "$wrapper_dir/go"
+  printf '%s\n' "$wrapper_dir"
 }
 
 run_isolated() {
@@ -227,14 +263,15 @@ check_boundary() {
     MUTATION_ISOLATE_WORK="$work" \
     prepare
 
+  printf 'original-report\n' >"$scratch/plan.json"
   assert_unwritable "$user" "$trusted/mutation-testing.sh"
   assert_unwritable "$user" "$tool/gremlins"
   assert_unwritable "$user" "$protected/manifest.tsv"
+  assert_unwritable "$user" "$scratch/plan.json"
+  assert_unwritable "$user" "$tested/file.go"
 
-  printf 'scratch\n' | as_user "$user" tee "$scratch/ok.txt" >/dev/null \
-    || die 'isolated user could not write the scratch results directory'
-  printf 'tested\n' | as_user "$user" tee "$tested/file.go" >/dev/null \
-    || die 'isolated user could not write the tested checkout'
+  printf 'cache\n' | as_user "$user" tee "$work/ok.txt" >/dev/null \
+    || die 'isolated user could not write the isolated work directory'
 
   grep -Fx 'trusted-script' "$trusted/mutation-testing.sh" >/dev/null \
     || die 'trusted script changed during isolation check'
@@ -242,6 +279,10 @@ check_boundary() {
     || die 'tool binary changed during isolation check'
   grep -Fx 'protected' "$protected/manifest.tsv" >/dev/null \
     || die 'protected results changed during isolation check'
+  grep -Fx 'original-report' "$scratch/plan.json" >/dev/null \
+    || die 'original mutation report changed during isolation check'
+  grep -Fx 'tested' "$tested/file.go" >/dev/null \
+    || die 'tested checkout changed during isolation check'
 
   MUTATION_ISOLATE_USER="$user" cleanup
   as_root userdel "$user" >/dev/null 2>&1 || true
@@ -265,6 +306,12 @@ main() {
       ;;
     cleanup)
       cleanup
+      ;;
+    restore-checkout)
+      restore_checkout
+      ;;
+    install-go-wrapper)
+      install_go_wrapper
       ;;
     check-boundary)
       check_boundary

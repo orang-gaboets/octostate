@@ -113,6 +113,9 @@ prepare_results_dir() {
   if [ -n "${MUTATION_DIFF_RESULTS_DIR:-}" ]; then
     results=$MUTATION_DIFF_RESULTS_DIR
     mkdir -p "$results"
+    if ( shopt -s nullglob dotglob; entries=("$results"/*); ((${#entries[@]} > 0)) ); then
+      die "results directory must be empty: $results"
+    fi
   else
     results=$(mktemp -d)
   fi
@@ -156,6 +159,7 @@ run_package() {
     return
   fi
 
+  rm -f "$results/$json_name"
   (
     cd "$package"
     "$gremlins_bin" unleash --config "$gremlins_config" --dry-run \

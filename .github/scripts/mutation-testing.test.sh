@@ -307,6 +307,32 @@ run_cmd env MUTATION_TESTING_RESULTS_DIR="$classify_dir" TARGETS=pkg/gitops/plan
   bash "$script_dir/mutation-testing.sh" classify
 assert_status duplicate_manifest_rows 1 "$last_status"
 
+write_report "$classify_dir/plan.json" '{
+  "go_module": "github.com/orang-gaboets/octostate",
+  "files": [
+    {
+      "file_name": "plan.go",
+      "mutations": [
+        {"line": 22, "column": 4, "type": "CONDITIONALS_BOUNDARY", "status": "LIVED"}
+      ]
+    }
+  ]
+}'
+printf 'pkg/gitops/plan\tran\tplan.json' >"$classify_dir/manifest.tsv"
+run_cmd env MUTATION_TESTING_RESULTS_DIR="$classify_dir" TARGETS=pkg/gitops/plan \
+  bash "$script_dir/mutation-testing.sh" classify
+assert_status unterminated_nonempty_manifest 0 "$last_status"
+assert_contains 'Non-empty mutation run: 1 selected, 1 lived' "$test_root/stdout"
+assert_not_contains 'empty run, no mutation-testing evidence' "$test_root/stdout"
+
+printf 'not-json\n' >"$classify_dir/plan.json"
+printf 'pkg/gitops/plan\tran\tplan.json' >"$classify_dir/manifest.tsv"
+run_cmd env MUTATION_TESTING_RESULTS_DIR="$classify_dir" TARGETS=pkg/gitops/plan \
+  bash "$script_dir/mutation-testing.sh" classify
+assert_status unterminated_malformed_manifest 1 "$last_status"
+assert_contains 'malformed Gremlins JSON' "$test_root/stderr"
+assert_not_contains 'empty run, no mutation-testing evidence' "$test_root/stdout"
+
 run_cmd bash "$script_dir/mutation-testing.sh" record-incomplete 'mutation phase exceeded the 15-minute cap'
 assert_status timeout_incomplete 1 "$last_status"
 assert_contains 'mutation testing incomplete: mutation phase exceeded the 15-minute cap' "$test_root/stdout"
@@ -433,6 +459,30 @@ run_cmd env PATH="$stub_bin:$PATH" \
   bash "$script_dir/mutation-diff.sh" "$base_sha"
 assert_status mutation_diff_invalid_target 1 "$last_status"
 
+stale_results="$test_root/stale-results"
+mkdir -p "$stale_results"
+write_report "$stale_results/plan.json" '{
+  "go_module": "github.com/orang-gaboets/octostate",
+  "files": [
+    {
+      "file_name": "plan.go",
+      "mutations": [
+        {"line": 22, "column": 4, "type": "CONDITIONALS_BOUNDARY", "status": "LIVED"}
+      ]
+    }
+  ]
+}'
+run_cmd env PATH="$stub_bin:$PATH" \
+  MUTATION_TEST_EMPTY_JSON=1 \
+  MUTATION_DIFF_REPO="$stub_repo" \
+  MUTATION_DIFF_TARGETS=pkg/gitops/plan \
+  MUTATION_DIFF_GREMLINS_BIN="$stub_bin/gremlins" \
+  MUTATION_DIFF_RESULTS_DIR="$stale_results" \
+  MUTATION_DIFF_SKIP_BASELINE=1 \
+  bash "$script_dir/mutation-diff.sh" "$base_sha"
+assert_status stale_results_rejected 1 "$last_status"
+assert_contains 'results directory must be empty' "$test_root/stderr"
+
 # Token variables must not leak into the baseline or mutation children.
 : >"$MUTATION_TEST_GO_LOG"
 run_cmd env PATH="$stub_bin:$PATH" \
@@ -510,5 +560,17 @@ fi
 run_cmd bash "$script_dir/mutation-isolate.sh" check-boundary
 assert_status isolation_boundary 0 "$last_status"
 assert_contains 'mutation isolation boundary check passed' "$test_root/stdout"
+
+restore_repo="$test_root/restore-repo"
+init_repo "$restore_repo"
+restore_sha=$(commit_file "$restore_repo" plan.go 'package plan')
+printf 'tampered\n' >"$restore_repo/plan.go"
+run_cmd env MUTATION_ISOLATE_TESTED="$restore_repo" TESTED_SHA="$restore_sha" \
+  bash "$script_dir/mutation-isolate.sh" restore-checkout
+assert_status restore_checkout_after_baseline_tamper 0 "$last_status"
+[ "$(git -C "$restore_repo" rev-parse HEAD)" = "$restore_sha" ] \
+  || fail 'restore-checkout did not keep the pinned revision'
+grep -Fx 'package plan' "$restore_repo/plan.go" >/dev/null \
+  || fail 'restore-checkout did not revert baseline checkout changes'
 
 echo "mutation-testing tests passed"

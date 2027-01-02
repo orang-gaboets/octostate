@@ -329,20 +329,23 @@ Trust boundary:
   `bab6ff7ce9310d2a4e69dace59d9c286bebf4025`.
 - Permissions are `contents: read`. The workflow uses no secrets, does not
   persist checkout credentials, pins every Action by commit SHA, and disables
-  the shared Go cache for this job. Baseline and mutation phases run as an
-  unprivileged user with `GOPROXY=off`. Trusted scripts, the Gremlins binary,
-  and the protected results directory are not writable by that user. After
-  the phase, leftover processes for that user are killed and scratch results
-  are copied into the protected directory for classification.
+  the shared Go cache for this job. Baseline tests and `go` invocations from
+  Gremlins run as an unprivileged user with `GOPROXY=off`. That user cannot
+  write the tested checkout, trusted scripts, the Gremlins binary, or the
+  scratch and protected results directories. After baseline execution, the
+  workflow restores and verifies the pinned tested SHA before mutation.
+  Gremlins itself runs as the runner user and writes the original reports.
+  After the phase, leftover unprivileged processes are killed and scratch
+  results are copied into the protected directory for classification.
 
 Residual limitations: the unprivileged user is a filesystem permission
 boundary, not a virtual machine or network sandbox; tested code can still
 read world-readable files; `GOPROXY=off` only prevents module downloads;
-the runner user and workflow steps still have sudo; scratch results written
-by the tested context remain untrusted input and are accepted only after
-copying regular files and validating the manifest and reports; adding another
-historical SHA requires a reviewed allowlist change; and Gremlins still
-reports process outcomes rather than assertion-level proof.
+the runner user and workflow steps still have sudo; Gremlins remains the
+trusted report producer, so a compromised Gremlins binary would still be
+able to write reports; adding another historical SHA requires a reviewed
+allowlist change; and Gremlins still reports process outcomes rather than
+assertion-level proof.
 
 ## Optional local planner fuzzing
 
