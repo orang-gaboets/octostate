@@ -189,7 +189,9 @@ Use Gremlins for a bounded local check when changing safety behavior in
 `pkg/gitops/plan`, `pkg/gitops/diff`, `pkg/gitops/apply`, or
 `internal/teamorigin`. It probes Go-level mutations in changed files; it does
 not replace semantic checks for removing a whole guard or changing a default.
-This remains an optional local workflow with no `go.mod` dependency or CI job.
+This remains an optional workflow with no `go.mod` dependency. The shared
+runner is [`.github/scripts/mutation-diff.sh`](../../.github/scripts/mutation-diff.sh).
+Routine pull-request CI does not run mutation testing.
 
 Use this workflow only against trusted revisions and for cached-dependency unit
 test runs. Gremlins and package tests execute Go code. Removing the usual token
@@ -200,91 +202,38 @@ disposable checkout isolates source changes only. Use an OS-level sandbox with
 outbound network access blocked when actual network isolation is required.
 
 Cache the required Go toolchain and module dependencies before the offline test
-phase. The command below installs Gremlins into a temporary directory for this
+phase. The script installs Gremlins v0.6.0 into a temporary directory for this
 run and may download the tool and its dependencies. The baseline and mutation
 phase set `GOPROXY=off GONOPROXY=none` so missing modules fail instead of being
 downloaded. From the root of a clean disposable checkout, make sure the
 reviewed head's base ref is available and the package tests pass with module
 downloads disabled.
 
-For an exact replay of PR #373, create a detached worktree at its reviewed head
-and use its recorded base commit:
+The script clears inherited `GREMLINS_*` variables and uses an explicit
+temporary configuration so user or repository settings cannot change the
+selected operators or execution parameters. The default comparison base is
+`origin/main`. From the root of a checkout that contains the runner:
 
 ```bash
+bash .github/scripts/mutation-diff.sh
+```
+
+For an exact replay of PR #373, keep the current checkout's runner and point
+it at a detached worktree of the reviewed head. Historical revisions do not
+contain `.github/scripts/mutation-diff.sh`.
+
+```bash
+runner="$(pwd)/.github/scripts/mutation-diff.sh"
 git worktree add --detach /tmp/octostate-pr373 \
   4f3c27acedbe951a0f8a600650a5406181bc3e20
-cd /tmp/octostate-pr373
+MUTATION_DIFF_REPO=/tmp/octostate-pr373 \
+  bash "$runner" 7c84699e7f4194195f4cc6ad898c105e22542abb
 ```
 
-After the replay, return to the original checkout and remove the worktree with
+After the replay, remove the worktree with
 `git worktree remove /tmp/octostate-pr373`.
 
-The replay clears inherited `GREMLINS_*` variables and uses an explicit
-temporary configuration so user or repository settings cannot change the
-selected operators or execution parameters.
-
-```bash
-bash <<'SH'
-set -euo pipefail
-unset OCTOSTATE_GITHUB_TOKEN GH_TOKEN GITHUB_TOKEN
-tool_dir="$(mktemp -d)"
-trap 'rm -rf "$tool_dir"' EXIT
-for name in ${!GREMLINS_@}; do
-  unset "$name"
-done
-gremlins_config="$tool_dir/gremlins.yaml"
-cat > "$gremlins_config" <<'EOF'
-unleash:
-  workers: 2
-  test-cpu: 0
-  timeout-coefficient: 30
-EOF
-GOBIN="$tool_dir" go install github.com/go-gremlins/gremlins/cmd/gremlins@v0.6.0
-gremlins_bin="$tool_dir/gremlins"
-base=origin/main
-# For the PR #373 replay above, use its recorded base commit instead:
-# base=7c84699e7f4194195f4cc6ad898c105e22542abb
-env -u OCTOSTATE_GITHUB_TOKEN -u GH_TOKEN -u GITHUB_TOKEN GOPROXY=off \
-  GONOPROXY=none go test -count=1 ./pkg/gitops/plan ./pkg/gitops/diff ./pkg/gitops/apply ./internal/teamorigin
-
-results="$(mktemp -d)"
-export GOPROXY=off GONOPROXY=none GOMAXPROCS=1
-
-# v0.6.0 needs package-relative paths and separate zero-context hunks to scan
-# every changed line. Keep these Git settings in the environment rather than
-# shared Git config.
-export GIT_CONFIG_COUNT=3
-export GIT_CONFIG_KEY_0=diff.relative
-export GIT_CONFIG_VALUE_0=true
-export GIT_CONFIG_KEY_1=diff.context
-export GIT_CONFIG_VALUE_1=0
-export GIT_CONFIG_KEY_2=diff.interHunkContext
-export GIT_CONFIG_VALUE_2=0
-
-for package in pkg/gitops/plan pkg/gitops/diff pkg/gitops/apply internal/teamorigin; do
-  if git diff --quiet --merge-base "$base" -- "$package"; then
-    printf 'Skipping %s: no changes against %s\n' "$package" "$base"
-    continue
-  else
-    diff_status=$?
-    if [ "$diff_status" -ne 1 ]; then
-      exit "$diff_status"
-    fi
-  fi
-  name="${package##*/}"
-  (
-    cd "$package"
-    "$gremlins_bin" unleash --config "$gremlins_config" --dry-run \
-      --diff "$base" "$PWD"
-    "$gremlins_bin" unleash --config "$gremlins_config" --diff "$base" \
-      --output "$results/$name.json" "$PWD"
-  )
-done
-printf 'Gremlins results: %s\n' "$results"
-SH
-```
-
-The loop skips packages with no diff because Gremlins v0.6.0 treats an empty
+The script skips packages with no diff because Gremlins v0.6.0 treats an empty
 diff as if every file changed.
 
 The dry run lists runnable and uncovered mutations. Gremlins v0.6.0 reports
@@ -304,6 +253,99 @@ wall-clock budget, while Gremlins' timeout applies to each mutation execution.
 Keep manual semantic checks for unknown-origin role mismatches, empty-origin
 normalization, deterministic duplicate selection, and apply's no-write
 rejection.
+
+## Optional hosted mutation testing
+
+Maintainers can dispatch
+[`.github/workflows/mutation-testing.yml`](../../.github/workflows/mutation-testing.yml)
+from `main` when a safety-sensitive GitOps change needs a hosted replay of the
+same runner. The workflow is manual only: it has no push, pull-request, or
+schedule trigger, it is not a required check, and it does not run hosted
+fuzzing. Surviving mutants do not fail the job.
+
+Dispatch inputs:
+
+- `tested_sha` and `base_sha`: required full 40-character lowercase commit
+  SHAs. Every hosted run is diff-scoped against that immutable base.
+- `targets`: one of `pkg/gitops/plan`, `pkg/gitops/diff`, `pkg/gitops/apply`,
+  `internal/teamorigin`, or `all-four`.
+
+Example controlled experiment inputs from #375, using the explicitly reviewed
+#373 control SHAs rather than the later squash commit on `main`:
+
+```text
+tested_sha=71e9ff5b4627fab5a9691bc3dd6b076ffa7ea8c7
+base_sha=7c84699e7f4194195f4cc6ad898c105e22542abb
+targets=pkg/gitops/plan
+```
+
+```text
+tested_sha=bab6ff7ce9310d2a4e69dace59d9c286bebf4025
+base_sha=7c84699e7f4194195f4cc6ad898c105e22542abb
+targets=pkg/gitops/plan
+```
+
+The job summary records the workflow SHA, tested SHA, base SHA, Gremlins
+version, and Go version. Go comes from the tested revision's `go.mod`.
+Gremlins is installed at pinned `v0.6.0` and checked through the Go checksum
+database. The trusted runner script is checked out from the workflow revision
+separately from the tested revision, so historical commits do not need to
+contain the current tooling.
+
+Result classification:
+
+- Tool, setup, fetch, baseline-test, timeout, or malformed-result failures fail
+  the job as infrastructure or incomplete. Those runs are not mutation-testing
+  evidence.
+- Zero selected mutations succeed with the notice
+  `empty run, no mutation-testing evidence`.
+- A non-empty run succeeds and reports per-package selected, process-level
+  `KILLED`, lived, not viable, timed out, and not covered counts. Lived mutants
+  become warning annotations with file and line. Process-level `KILLED` is
+  Gremlins' exit-code classification, not a verified assertion failure.
+
+Raw Gremlins JSON is uploaded as an artifact with 14-day retention.
+
+The approved hosted budget is the standard `ubuntu-latest` runner, a 20-minute
+job cap, a 15-minute mutation-phase cap enforced with `timeout 15m`, and
+serialized manual runs in the `mutation-testing` concurrency group. A timeout
+is incomplete, not a kill. This repository is public, so the remaining cost is
+queue time and maintainer review rather than billed minutes. Expect a handful
+of manual runs on safety-sensitive changes, not routine pull-request use.
+
+Trust boundary:
+
+- Dispatch is accepted only from `refs/heads/main`, and the workflow verifies
+  that the checked-out workflow commit is on trusted `main`.
+- Commit reachability is checked first: both SHAs must resolve to commit
+  objects from this repository. Fetchability alone is not authorization.
+- By default, `tested_sha` and `base_sha` must be reachable from trusted
+  `origin/main`. Same-repository feature branches are not treated as reviewed
+  history.
+- The only exceptional historical revisions currently authorized are the two
+  #373 control commits listed in
+  [`.github/mutation-testing-reviewed-shas.txt`](../../.github/mutation-testing-reviewed-shas.txt):
+  `71e9ff5b4627fab5a9691bc3dd6b076ffa7ea8c7` and
+  `bab6ff7ce9310d2a4e69dace59d9c286bebf4025`.
+- Permissions are `contents: read`. The workflow uses no secrets, does not
+  persist checkout credentials, pins every Action by commit SHA, and disables
+  the shared Go cache for this job. Baseline tests and `go` invocations from
+  Gremlins run as an unprivileged user with `GOPROXY=off`. That user cannot
+  write the tested checkout, trusted scripts, the Gremlins binary, or the
+  scratch and protected results directories. After baseline execution, the
+  workflow restores and verifies the pinned tested SHA before mutation.
+  Gremlins itself runs as the runner user and writes the original reports.
+  After the phase, leftover unprivileged processes are killed and scratch
+  results are copied into the protected directory for classification.
+
+Residual limitations: the unprivileged user is a filesystem permission
+boundary, not a virtual machine or network sandbox; tested code can still
+read world-readable files; `GOPROXY=off` only prevents module downloads;
+the runner user and workflow steps still have sudo; Gremlins remains the
+trusted report producer, so a compromised Gremlins binary would still be
+able to write reports; adding another historical SHA requires a reviewed
+allowlist change; and Gremlins still reports process outcomes rather than
+assertion-level proof.
 
 ## Optional local planner fuzzing
 

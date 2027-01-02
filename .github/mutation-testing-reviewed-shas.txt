@@ -1,0 +1,4 @@
+# Explicitly reviewed historical revisions that are not ancestors of main.
+# These are the two #373 control commits named in issue #375.
+71e9ff5b4627fab5a9691bc3dd6b076ffa7ea8c7
+bab6ff7ce9310d2a4e69dace59d9c286bebf4025

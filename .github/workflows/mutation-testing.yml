@@ -1,0 +1,214 @@
+name: Mutation testing
+
+on:
+  workflow_dispatch:
+    inputs:
+      tested_sha:
+        description: Full 40-character commit SHA of the revision to test
+        required: true
+        type: string
+      base_sha:
+        description: Full 40-character comparison-base commit SHA
+        required: true
+        type: string
+      targets:
+        description: GitOps package selection
+        required: true
+        type: choice
+        options:
+          - pkg/gitops/plan
+          - pkg/gitops/diff
+          - pkg/gitops/apply
+          - internal/teamorigin
+          - all-four
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutation-testing
+  cancel-in-progress: false
+
+jobs:
+  mutation-testing:
+    name: Mutation testing
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out trusted workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          path: trusted
+
+      - name: Verify trusted main dispatch
+        working-directory: trusted
+        run: .github/scripts/verify-trusted-main.sh
+
+      - name: Validate dispatch inputs
+        id: inputs
+        working-directory: trusted
+        env:
+          TESTED_SHA: ${{ inputs.tested_sha }}
+          BASE_SHA: ${{ inputs.base_sha }}
+          TARGETS: ${{ inputs.targets }}
+        run: .github/scripts/mutation-testing.sh validate-inputs
+
+      - name: Verify tested revisions are on trusted history
+        working-directory: trusted
+        env:
+          TESTED_SHA: ${{ steps.inputs.outputs.tested_sha }}
+          BASE_SHA: ${{ steps.inputs.outputs.base_sha }}
+          TARGETS: ${{ steps.inputs.outputs.targets }}
+        run: .github/scripts/mutation-testing.sh verify-revisions
+
+      - name: Check out tested revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.inputs.outputs.tested_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          path: tested
+
+      - name: Fetch comparison base and confirm checkout identity
+        working-directory: tested
+        env:
+          TESTED_SHA: ${{ steps.inputs.outputs.tested_sha }}
+          BASE_SHA: ${{ steps.inputs.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "$BASE_SHA"
+          git cat-file -e "${BASE_SHA}^{commit}"
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+
+      - name: Set up Go from the tested revision
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tested/go.mod
+          cache: false
+
+      - name: Install pinned Gremlins
+        id: tools
+        env:
+          GOSUMDB: sum.golang.org
+        run: |
+          set -euo pipefail
+          tool_dir="${RUNNER_TEMP}/gremlins"
+          mkdir -p "$tool_dir"
+          GOBIN="$tool_dir" go install github.com/go-gremlins/gremlins/cmd/gremlins@v0.6.0
+          gremlins_bin="$tool_dir/gremlins"
+          test -x "$gremlins_bin"
+          module_info=$(go version -m "$gremlins_bin")
+          printf '%s\n' "$module_info"
+          printf '%s\n' "$module_info" | grep -F 'github.com/go-gremlins/gremlins' >/dev/null
+          printf '%s\n' "$module_info" | grep -F 'v0.6.0' >/dev/null
+          {
+            echo "bin=$gremlins_bin"
+            echo "version=v0.6.0"
+            echo "go_version=$(go env GOVERSION)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Prepare isolation boundary
+        env:
+          MUTATION_ISOLATE_TRUSTED: ${{ github.workspace }}/trusted
+          MUTATION_ISOLATE_TESTED: ${{ github.workspace }}/tested
+          MUTATION_ISOLATE_TOOL: ${{ runner.temp }}/gremlins
+          MUTATION_ISOLATE_SCRATCH: ${{ runner.temp }}/mutation-scratch
+          MUTATION_ISOLATE_PROTECTED: ${{ runner.temp }}/mutation-results
+          MUTATION_ISOLATE_WORK: ${{ runner.temp }}/mutation-work
+        run: bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-isolate.sh" prepare
+
+      - name: Download tested-revision modules
+        env:
+          MUTATION_ISOLATE_WORK: ${{ runner.temp }}/mutation-work
+          GOPROXY: https://proxy.golang.org,direct
+          GONOPROXY: none
+        run: |
+          set -euo pipefail
+          bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-isolate.sh" \
+            run go -C "${GITHUB_WORKSPACE}/tested" mod download
+
+      - name: Record provenance
+        working-directory: trusted
+        env:
+          WORKFLOW_SHA: ${{ github.sha }}
+          TESTED_SHA: ${{ steps.inputs.outputs.tested_sha }}
+          BASE_SHA: ${{ steps.inputs.outputs.base_sha }}
+          TARGETS: ${{ steps.inputs.outputs.targets }}
+          GREMLINS_VERSION: ${{ steps.tools.outputs.version }}
+          GO_VERSION: ${{ steps.tools.outputs.go_version }}
+        run: .github/scripts/mutation-testing.sh write-provenance
+
+      - name: Run offline baseline tests
+        env:
+          MUTATION_ISOLATE_WORK: ${{ runner.temp }}/mutation-work
+          MUTATION_ISOLATE_TESTED: ${{ github.workspace }}/tested
+          TESTED_SHA: ${{ steps.inputs.outputs.tested_sha }}
+          GOPROXY: 'off'
+          GONOPROXY: none
+        run: |
+          set -euo pipefail
+          # Baseline tests run with GOPROXY=off after the isolated module download.
+          bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-isolate.sh" \
+            run go -C "${GITHUB_WORKSPACE}/tested" test -count=1 \
+            ./pkg/gitops/plan ./pkg/gitops/diff ./pkg/gitops/apply ./internal/teamorigin
+          bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-isolate.sh" cleanup
+          bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-isolate.sh" restore-checkout
+
+      - name: Run bounded mutation phase
+        id: mutate
+        env:
+          MUTATION_DIFF_REPO: ${{ github.workspace }}/tested
+          MUTATION_DIFF_TARGETS: ${{ steps.inputs.outputs.targets }}
+          MUTATION_DIFF_GREMLINS_BIN: ${{ steps.tools.outputs.bin }}
+          MUTATION_DIFF_RESULTS_DIR: ${{ runner.temp }}/mutation-scratch
+          MUTATION_ISOLATE_TESTED: ${{ github.workspace }}/tested
+          MUTATION_DIFF_SKIP_BASELINE: '1'
+          MUTATION_ISOLATE_WORK: ${{ runner.temp }}/mutation-work
+          MUTATION_ISOLATE_SCRATCH: ${{ runner.temp }}/mutation-scratch
+          MUTATION_ISOLATE_PROTECTED: ${{ runner.temp }}/mutation-results
+          BASE_SHA: ${{ steps.inputs.outputs.base_sha }}
+          TESTED_SHA: ${{ steps.inputs.outputs.tested_sha }}
+          GOPROXY: 'off'
+          GONOPROXY: none
+        run: |
+          set -euo pipefail
+          bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-isolate.sh" restore-checkout
+          wrapper_dir=$(bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-isolate.sh" install-go-wrapper)
+          set +e
+          timeout 15m env PATH="$wrapper_dir:$PATH" \
+            bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-diff.sh" "$BASE_SHA"
+          status=$?
+          set -e
+          bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-isolate.sh" cleanup
+          bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-isolate.sh" collect
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          if [ "$status" -eq 124 ]; then
+            MUTATION_TESTING_RESULTS_DIR="$MUTATION_ISOLATE_PROTECTED" \
+              bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-testing.sh" \
+              record-incomplete 'mutation phase exceeded the 15-minute cap'
+          fi
+          if [ "$status" -ne 0 ]; then
+            MUTATION_TESTING_RESULTS_DIR="$MUTATION_ISOLATE_PROTECTED" \
+              bash "${GITHUB_WORKSPACE}/trusted/.github/scripts/mutation-testing.sh" \
+              record-incomplete "mutation tool or setup failed with status $status"
+          fi
+
+      - name: Classify mutation results
+        working-directory: trusted
+        env:
+          MUTATION_TESTING_RESULTS_DIR: ${{ runner.temp }}/mutation-results
+          TARGETS: ${{ steps.inputs.outputs.targets }}
+        run: .github/scripts/mutation-testing.sh classify
+
+      - name: Upload raw Gremlins JSON
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gremlins-json
+          path: ${{ runner.temp }}/mutation-results
+          if-no-files-found: warn
+          retention-days: 14
